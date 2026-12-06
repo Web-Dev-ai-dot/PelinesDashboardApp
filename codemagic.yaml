@@ -108,7 +108,7 @@ workflows:
         API_BASE_URL: https://pelines-api.aiwithtalha.com/v1
         SUPABASE_URL: https://yoolmwqgjftqmcxriwnx.supabase.co
         RELEASE_VERSION: "1.0.1"
-        RELEASE_BUILD_NUMBER: "11"
+        RELEASE_BUILD_NUMBER: "12"
       groups:
         - pelines_production
         - apple_upload
