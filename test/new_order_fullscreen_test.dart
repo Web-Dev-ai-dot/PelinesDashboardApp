@@ -38,6 +38,7 @@ OrderDetail _detail(
   bool rich = false,
   int itemCount = 1,
   DateTime? scheduled,
+  DateTime? createdAt,
   String type = 'online',
   String fulfillment = 'delivery',
   String locationId = 'location-id',
@@ -50,7 +51,7 @@ OrderDetail _detail(
     locationId: locationId,
   ),
   'orderNumber': id,
-  'createdAt': DateTime.now().toUtc().toIso8601String(),
+  'createdAt': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
   'scheduledFor': scheduled?.toIso8601String(),
   'orderType': type,
   if (rich) ...{
@@ -356,6 +357,101 @@ Future<_Harness> _pump(
 }
 
 void main() {
+  testWidgets(
+    'autoaccepted arrivals sound while the manual decision stays open',
+    (tester) async {
+      final h = await _pump(tester);
+      h.repo.orders['manual'] = _detail('manual');
+      await h.emit(tester);
+      expect(h.sound.soundCounts, [3]);
+      h.repo.orders['automatic-a'] = _detail(
+        'automatic-a',
+        status: OrderStatus.confirmed,
+      );
+      h.repo.orders['automatic-b'] = _detail(
+        'automatic-b',
+        status: OrderStatus.confirmed,
+      );
+      await h.emit(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(h.sound.soundCounts.where((count) => count == 1), hasLength(2));
+      expect(h.unseen, ['manual', 'automatic-a', 'automatic-b']);
+      expect(h.repo.patches, 0);
+      await h.emit(tester);
+      expect(h.sound.soundCounts.where((count) => count == 1), hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'first observed preparing and ready alert only for new paid orders',
+    (tester) async {
+      final h = await _pump(tester, realToday: true);
+      final baseline = h.container
+          .read(todayOrdersProvider)
+          .requireValue
+          .refreshedAt!;
+      final recent = baseline.add(const Duration(microseconds: 1));
+      h.repo.orders['old'] = _detail(
+        'old',
+        status: OrderStatus.ready,
+        createdAt: baseline.subtract(const Duration(hours: 1)),
+      );
+      h.repo.orders['preparing'] = _detail(
+        'preparing',
+        status: OrderStatus.preparing,
+        createdAt: recent,
+      );
+      h.repo.orders['ready'] = _detail(
+        'ready',
+        status: OrderStatus.ready,
+        createdAt: recent,
+      );
+      h.repo.orders['cancelled'] = _detail(
+        'cancelled',
+        status: OrderStatus.cancelled,
+        createdAt: recent,
+      );
+      h.repo.orders['refunded'] = _detail(
+        'refunded',
+        status: OrderStatus.confirmed,
+        payment: PaymentStatus.refunded,
+        createdAt: recent,
+      );
+      await h.emit(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(h.sound.soundCounts, [1, 1]);
+      expect(h.unseen, ['preparing', 'ready']);
+      expect(find.byKey(const Key('alert-accept')), findsNothing);
+      expect(h.repo.patches, 0);
+    },
+  );
+
+  testWidgets(
+    'autoaccepted detail can recover without acknowledging the order',
+    (tester) async {
+      final h = await _pump(tester);
+      h.repo.getError = const ApiException(message: 'Temporary');
+      h.repo.orders['automatic'] = _detail(
+        'automatic',
+        status: OrderStatus.confirmed,
+      );
+      await h.emit(tester);
+      expect(h.sound.plays, 0);
+      expect(h.unseen, ['automatic']);
+      h.repo.getError = null;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(h.sound.soundCounts, [1]);
+      await h.emit(tester);
+      expect(h.sound.soundCounts, [1]);
+      expect(h.repo.patches, 0);
+    },
+  );
+
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     for (final language in ['en', 'es']) {
       for (final scale in [1.0, 2.0]) {
@@ -1139,9 +1235,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
-      expect(h.sound.plays, plays + 1);
+      expect(h.sound.plays, plays);
       await tester.pump(const Duration(seconds: 10));
-      expect(h.sound.plays, plays + 1);
+      expect(h.sound.plays, plays);
     },
   );
 

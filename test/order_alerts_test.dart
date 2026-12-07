@@ -30,6 +30,97 @@ class _ConfirmedRepository implements OrdersRepository {
 }
 
 void main() {
+  test(
+    'advanced arrivals need creation evidence newer than the scoped baseline',
+    () async {
+      final container = _container(_MemoryStore(), _FakeSound());
+      addTearDown(container.dispose);
+      await container.read(orderAlertsProvider.future);
+      final controller = container.read(orderAlertsProvider.notifier);
+      final start = DateTime.utc(2026, 12, 6, 20);
+      final history = _order(
+        'history',
+        status: OrderStatus.confirmed,
+        createdAt: start.subtract(const Duration(hours: 1)),
+      );
+      final initial = _order(
+        'on-login',
+        status: OrderStatus.preparing,
+        createdAt: start,
+      );
+      final advanced = [
+        for (final state in [
+          OrderStatus.confirmed,
+          OrderStatus.preparing,
+          OrderStatus.ready,
+        ])
+          _order(
+            state.name,
+            status: state,
+            createdAt: start.add(const Duration(seconds: 1)),
+          ),
+      ];
+      Future<void> scan(
+        List<OrderSummary> orders,
+        DateTime at, {
+        String account = 'a',
+      }) => controller.processSnapshot(
+        locationId: 'a',
+        orders: orders,
+        mayPlaySound: true,
+        snapshotAt: at,
+        accountId: account,
+      );
+      await scan([initial], start);
+      expect(
+        container.read(orderAlertsProvider).requireValue.unseenIds,
+        isEmpty,
+      );
+      await scan([
+        history,
+        initial,
+        ...advanced,
+      ], start.add(const Duration(seconds: 30)));
+      expect(container.read(orderAlertsProvider).requireValue.acceptedIds, [
+        'confirmed',
+        'preparing',
+        'ready',
+      ]);
+      await scan([
+        history,
+        initial,
+        ...advanced,
+      ], start.add(const Duration(seconds: 45)));
+      expect(container.read(orderAlertsProvider).requireValue.unseenIds, [
+        'confirmed',
+        'preparing',
+        'ready',
+      ]);
+      await scan(
+        advanced,
+        start.add(const Duration(seconds: 50)),
+        account: 'other',
+      );
+      expect(
+        container.read(orderAlertsProvider).requireValue.acceptedIds,
+        isEmpty,
+      );
+      expect(
+        container.read(orderAlertsProvider).requireValue.unseenIds,
+        isEmpty,
+      );
+      await scan(advanced, start.add(const Duration(seconds: 51)));
+      expect(
+        container.read(orderAlertsProvider).requireValue.acceptedIds,
+        isEmpty,
+      );
+      expect(
+        container.read(orderAlertsProvider).requireValue.unseenIds,
+        isEmpty,
+      );
+    },
+  );
+
   for (final change in ['logout', 'location', 'acknowledge']) {
     test('late snapshot read cannot undo $change', () async {
       final store = _HeldStore();
@@ -522,6 +613,7 @@ OrderSummary _order(
   OrderStatus status = OrderStatus.pending,
   PaymentStatus payment = PaymentStatus.paid,
   String location = 'a',
+  DateTime? createdAt,
 }) => OrderSummary(
   id: id,
   orderNumber: id,
@@ -532,7 +624,7 @@ OrderSummary _order(
   paymentStatus: payment,
   fulfillmentType: FulfillmentType.pickup,
   contactName: 'Customer',
-  createdAt: DateTime.utc(2026),
+  createdAt: createdAt ?? DateTime.utc(2026),
   itemCount: 1,
   totalCents: 1000,
 );

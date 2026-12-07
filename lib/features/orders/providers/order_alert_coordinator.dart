@@ -22,7 +22,16 @@ class _AlertBudget {
   bool soundUnavailable = false;
 }
 
-/// One foreground owner, one finite native pulse, and one scheduling timer.
+class _AcceptedCue {
+  _AcceptedCue(this.due, this.deadline);
+  DateTime due;
+  final DateTime deadline;
+  int attempts = 0;
+  bool complete = false;
+}
+
+/// One shared foreground player. Accepted orders use a separate queue from
+/// the pinned decision sheet so staff actions cannot strand their sound.
 /// Budgets survive presentation rebuilds and lifecycle transitions.
 class OrderAlertCoordinator {
   OrderAlertCoordinator(this.sound, {DateTime Function()? now})
@@ -42,6 +51,8 @@ class OrderAlertCoordinator {
   static const cadence = Duration(seconds: 4);
   static const budget = Duration(minutes: 2);
   static const queuePause = Duration(seconds: 2);
+  static const _singlePulseGap = Duration(seconds: 1);
+  static const _maxAcceptedAttempts = 3;
   final OrderAlertSound sound;
   final DateTime Function() _now;
   final Map<(String, String), _AlertBudget> _budgets = {};
@@ -53,6 +64,16 @@ class OrderAlertCoordinator {
   bool _disposed = false;
   bool _playInFlight = false;
   bool _testInFlight = false;
+  bool _acceptedInFlight = false;
+  bool _acceptedPlaying = false;
+  int _scope = 0;
+  int _lifecycle = 0;
+  Timer? _acceptedTimer;
+  DateTime? _playerFreeAt;
+  DateTime? _protectedUntil;
+  Future<bool?> Function(String)? _verifyAccepted;
+  final _accepted = <String, _AcceptedCue>{};
+  Set<String> _activeAccepted = {};
   final soundIssue = ValueNotifier<String?>(null);
   bool _confirmation = false;
   DateTime? _nextPulse;
@@ -83,6 +104,7 @@ class OrderAlertCoordinator {
       return;
     }
     entry.repeating = needsDecision;
+    if (!needsDecision && _activeAccepted.contains(orderId)) return;
     if (entry.muted || _confirmation) return;
     if (entry.played && !entry.repeating) return;
     entry.deadline ??= _now().add(budget);
@@ -95,9 +117,133 @@ class OrderAlertCoordinator {
     if (order == null ||
         !order.paymentStatus.isPaid ||
         (order.status != OrderStatus.pending &&
-            (order.status != OrderStatus.confirmed ||
-                _entry?.repeating == true))) {
+            (_entry?.repeating == true || !isAcceptedStatus(order.status)))) {
       resolve();
+    }
+  }
+
+  static bool isAcceptedStatus(OrderStatus status) => const {
+    OrderStatus.confirmed,
+    OrderStatus.preparing,
+    OrderStatus.ready,
+  }.contains(status);
+
+  /// Verification returns null for an unavailable detail and false for a
+  /// canonical order which is no longer eligible.
+  void updateAccepted(List<String> ids, Future<bool?> Function(String) verify) {
+    if (_disposed || !_foreground) return;
+    _verifyAccepted = verify;
+    _activeAccepted = ids.toSet();
+    _accepted.removeWhere((id, _) => !_activeAccepted.contains(id));
+    for (final id in ids) {
+      _accepted.putIfAbsent(id, () => _AcceptedCue(_now(), _now().add(budget)));
+    }
+    _armAccepted();
+  }
+
+  void _armAccepted() {
+    if (!_foreground ||
+        _disposed ||
+        _acceptedInFlight ||
+        _playInFlight ||
+        _testInFlight ||
+        _verifyAccepted == null) {
+      return;
+    }
+    _acceptedTimer?.cancel();
+    _acceptedTimer = null;
+    final now = _now();
+    final pending = _accepted.entries
+        .where(
+          (entry) =>
+              !entry.value.complete && now.isBefore(entry.value.deadline),
+        )
+        .toList();
+    if (pending.isEmpty) return;
+    pending.sort((a, b) => a.value.due.compareTo(b.value.due));
+    final next = pending.first;
+    var target = next.value.due;
+    final freeAt = _playerFreeAt;
+    if (freeAt != null && freeAt.isAfter(target)) target = freeAt;
+    final delay = target.difference(now);
+    _acceptedTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
+      _acceptedTimer = null;
+      unawaited(_playAccepted(next.key, next.value));
+    });
+  }
+
+  Future<void> _playAccepted(String id, _AcceptedCue cue) async {
+    if (_disposed ||
+        !_foreground ||
+        _acceptedInFlight ||
+        _playInFlight ||
+        _testInFlight ||
+        !identical(_accepted[id], cue)) {
+      return;
+    }
+    if (!_now().isBefore(cue.deadline)) {
+      _armAccepted();
+      return;
+    }
+    final scope = _scope;
+    final lifecycle = _lifecycle;
+    bool current() =>
+        !_disposed &&
+        _foreground &&
+        scope == _scope &&
+        lifecycle == _lifecycle &&
+        identical(_accepted[id], cue);
+    _acceptedInFlight = true;
+    try {
+      bool? verified;
+      try {
+        verified = await _verifyAccepted!(id);
+      } on Object {
+        verified = null;
+      }
+      if (!current()) return;
+      if (verified != true) {
+        cue.complete = verified == false;
+        cue.due = _now().add(cadence);
+        return;
+      }
+      final freeAt = _playerFreeAt;
+      if (_playInFlight ||
+          _testInFlight ||
+          (freeAt != null && freeAt.isAfter(_now()))) {
+        cue.due = freeAt ?? _now().add(_singlePulseGap);
+        return;
+      }
+      cue.attempts++;
+      _acceptedPlaying = true;
+      _playerFreeAt = _protectedUntil = _now().add(_singlePulseGap);
+      OrderSoundResult result;
+      try {
+        result = await sound.play();
+      } on Object {
+        result = OrderSoundResult.unavailable;
+      }
+      // A started pulse remains consumed even if iOS paused while replying.
+      if (scope != _scope || _disposed) return;
+      final started = result.status == OrderSoundStatus.started;
+      final devicePolicy = result.reason == 'devicePolicy';
+      cue.complete =
+          started ||
+          devicePolicy ||
+          !result.retryable ||
+          cue.attempts >= _maxAcceptedAttempts;
+      cue.due = _now().add(cadence);
+      if (!current()) return;
+      if (started) {
+        soundIssue.value = null;
+      } else if (result.status == OrderSoundStatus.failed) {
+        soundIssue.value = result.reason ?? 'unavailable';
+      }
+    } finally {
+      _acceptedInFlight = false;
+      _acceptedPlaying = false;
+      _armAccepted();
+      _arm();
     }
   }
 
@@ -132,6 +278,11 @@ class OrderAlertCoordinator {
 
   void suspend() {
     _foreground = false;
+    _lifecycle++;
+    _acceptedTimer?.cancel();
+    _acceptedTimer = null;
+    _verifyAccepted = null;
+    _playerFreeAt = _protectedUntil = null;
     _verified = false;
     _cancel();
   }
@@ -178,6 +329,14 @@ class OrderAlertCoordinator {
 
   void logout() {
     dismiss();
+    _scope++;
+    _acceptedTimer?.cancel();
+    _acceptedTimer = null;
+    _verifyAccepted = null;
+    _accepted.clear();
+    _activeAccepted.clear();
+    _playerFreeAt = _protectedUntil = null;
+    unawaited(_stop());
     _budgets.clear();
     soundIssue.value = null;
   }
@@ -187,16 +346,27 @@ class OrderAlertCoordinator {
     if (_current != null ||
         _nextOrder != null ||
         _playInFlight ||
-        _testInFlight) {
+        _testInFlight ||
+        _acceptedInFlight ||
+        _acceptedTimer?.isActive == true ||
+        (_playerFreeAt?.isAfter(_now()) ?? false)) {
       return OrderSoundResult.busy;
     }
     _testInFlight = true;
     try {
-      return await sound.play(test: true);
+      final result = await sound.play(test: true);
+      if (result.status == OrderSoundStatus.started &&
+          !_disposed &&
+          _foreground) {
+        _playerFreeAt = _protectedUntil = _now().add(_singlePulseGap);
+      }
+      return result;
     } on Object {
       return OrderSoundResult.unavailable;
     } finally {
       _testInFlight = false;
+      _armAccepted();
+      _arm();
     }
   }
 
@@ -216,9 +386,17 @@ class OrderAlertCoordinator {
   }
 
   void _arm() {
-    if (!_canPlay || hasTimer || _playInFlight) return;
+    if (!_canPlay ||
+        hasTimer ||
+        _playInFlight ||
+        _acceptedPlaying ||
+        _testInFlight) {
+      return;
+    }
     final deadline = _entry!.deadline!;
-    final due = _nextPulse ?? _now();
+    var due = _nextPulse ?? _now();
+    final freeAt = _playerFreeAt;
+    if (freeAt != null && freeAt.isAfter(due)) due = freeAt;
     final target = due.isBefore(deadline) ? due : deadline;
     final delay = target.difference(_now());
     final token = _generation;
@@ -234,10 +412,21 @@ class OrderAlertCoordinator {
   }
 
   Future<void> _pulse(int token) async {
-    if (!_canPlay || token != _generation || _playInFlight) return;
+    if (!_canPlay ||
+        token != _generation ||
+        _playInFlight ||
+        _acceptedPlaying ||
+        _testInFlight) {
+      return;
+    }
+    if (_playerFreeAt?.isAfter(_now()) ?? false) {
+      _arm();
+      return;
+    }
     _playInFlight = true;
     final entry = _entry!;
     _nextPulse = _now().add(cadence);
+    _playerFreeAt = _now().add(entry.repeating ? queuePause : _singlePulseGap);
     OrderSoundResult result;
     try {
       result = await sound.play(soundCount: entry.repeating ? 3 : 1);
@@ -246,6 +435,7 @@ class OrderAlertCoordinator {
     } finally {
       _playInFlight = false;
     }
+    _armAccepted();
     if (_disposed || token != _generation) {
       // stop was already dispatched synchronously by the invalidating action.
       // Do not let a late completion recreate an old timer.
@@ -268,7 +458,13 @@ class OrderAlertCoordinator {
     _generation++;
     _timer?.cancel();
     _timer = null;
-    unawaited(_stop());
+    if (!_foreground ||
+        !_acceptedPlaying &&
+            !_testInFlight &&
+            !(_protectedUntil?.isAfter(_now()) ?? false)) {
+      _playerFreeAt = null;
+      unawaited(_stop());
+    }
   }
 
   Future<void> _stop() async {
@@ -281,7 +477,7 @@ class OrderAlertCoordinator {
 
   void dispose() {
     if (_disposed) return;
-    dismiss();
+    logout();
     _disposed = true;
     _budgets.clear();
     soundIssue.dispose();

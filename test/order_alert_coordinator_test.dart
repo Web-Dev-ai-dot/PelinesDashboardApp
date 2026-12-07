@@ -54,6 +54,62 @@ void main() {
     paid: true,
   );
 
+  testWidgets(
+    'autoaccepted retries are bounded and share the player with Test sound',
+    (tester) async {
+      setup(tester);
+      coordinator.dismiss();
+      sound.fail = true;
+      coordinator.updateAccepted(['bad', 'next'], (_) async => true);
+      expect(await coordinator.testSound(), OrderSoundResult.busy);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(coordinator.soundIssue.value, 'playback');
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(seconds: 4));
+      }
+      expect(sound.soundCounts, List.filled(6, 1));
+      expect(sound.maxInFlight, 1);
+      coordinator.updateAccepted(['bad', 'next'], (_) async => true);
+      await tester.pump(const Duration(seconds: 10));
+      expect(sound.plays, 6);
+    },
+  );
+
+  testWidgets(
+    'a transient audio failure recovers and scope changes discard pending detail',
+    (tester) async {
+      setup(tester);
+      coordinator.dismiss();
+      sound.fail = true;
+      coordinator.updateAccepted(['first'], (_) async => true);
+      await tester.pump(Duration.zero);
+      expect(sound.plays, 1);
+      sound.fail = false;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(sound.soundCounts, [1, 1]);
+      expect(coordinator.soundIssue.value, isNull);
+      final detail = Completer<bool?>();
+      coordinator.updateAccepted(['first', 'late'], (_) => detail.future);
+      await tester.pump(const Duration(seconds: 1));
+      coordinator.suspend();
+      detail.complete(true);
+      await tester.pump();
+      expect(sound.plays, 2);
+      coordinator.resume();
+      await tester.pump(const Duration(seconds: 2));
+      expect(sound.plays, 2);
+      coordinator.updateAccepted(['first', 'late'], (_) async => true);
+      coordinator.logout();
+      await tester.pump(const Duration(seconds: 5));
+      expect(sound.plays, 2);
+    },
+  );
+
   testWidgets('deadline stops a triple pattern resumed just before 2 minutes', (
     tester,
   ) async {

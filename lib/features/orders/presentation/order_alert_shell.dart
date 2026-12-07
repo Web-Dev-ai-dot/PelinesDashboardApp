@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/l10n/admin_localizations.dart';
+import '../../../core/api/api_exception.dart';
 
 import 'new_order_alert.dart';
 import '../../auth/models/admin_session.dart';
@@ -26,6 +27,7 @@ class OrderAlertShell extends ConsumerStatefulWidget {
 class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
     with WidgetsBindingObserver {
   Timer? _timer;
+  int _snapshot = 0;
   bool _isResumed = true;
   bool _sessionEnded = false;
   RawDialogRoute<void>? _alertRoute;
@@ -59,15 +61,18 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
       next,
     ) {
       if (previous?.value?.id != next.value?.id) {
+        _snapshot++;
         _feedback.logout();
-        ref.read(orderAlertsProvider.notifier).invalidatePendingSnapshots();
+        ref
+            .read(orderAlertsProvider.notifier)
+            .invalidatePendingSnapshots(resetScope: true);
       }
       _processSnapshot(ref.read(todayOrdersProvider));
     }, fireImmediately: true);
   }
 
   void _processSnapshot(AsyncValue<TodayOrdersState> next) {
-    if (!mounted || _sessionEnded) return;
+    if (!mounted || _sessionEnded || !_isResumed) return;
     final Location? selected = ref.read(currentLocationProvider).value;
     final TodayOrdersState? snapshot = next.value;
     if (selected == null ||
@@ -81,21 +86,52 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
       return;
     }
     _feedback.reconcile(selected.id, snapshot.fullLocationSnapshot!);
-    unawaited(
-      ref
-          .read(orderAlertsProvider.notifier)
-          .processSnapshot(
-            locationId: selected.id,
-            orders: snapshot.fullLocationSnapshot!,
-            mayPlaySound: _isResumed,
-            accountId: ref.read(authControllerProvider).value?.profile.id,
-          ),
+    final account = ref.read(authControllerProvider).value?.profile.id;
+    final serial = ++_snapshot;
+    unawaited(_queueAccepted(selected.id, account, serial, snapshot));
+  }
+
+  Future<void> _queueAccepted(
+    String location,
+    String? account,
+    int serial,
+    TodayOrdersState snapshot,
+  ) async {
+    final alerts = ref.read(orderAlertsProvider.notifier);
+    await alerts.processSnapshot(
+      locationId: location,
+      orders: snapshot.fullLocationSnapshot!,
+      mayPlaySound: true,
+      accountId: account,
+      snapshotAt: snapshot.refreshedAt,
     );
+    bool current() =>
+        mounted &&
+        !_sessionEnded &&
+        _isResumed &&
+        ref.read(currentLocationProvider).value?.id == location &&
+        ref.read(authControllerProvider).value?.profile.id == account;
+    if (!current() || serial != _snapshot) return;
+    final state = ref.read(orderAlertsProvider).value;
+    if (state?.locationId != location) return;
+    _feedback.updateAccepted(state!.acceptedIds, (id) async {
+      if (!current()) return null;
+      try {
+        final order = await ref.read(ordersRepositoryProvider).getOrderById(id);
+        if (!current()) return null;
+        return order.id == id &&
+            order.locationId == location &&
+            order.paymentStatus.isPaid &&
+            OrderAlertCoordinator.isAcceptedStatus(order.status);
+      } on ApiException catch (error) {
+        return error.statusCode == 404 ? false : null;
+      }
+    });
   }
 
   @override
   void dispose() {
-    _feedback.dismiss();
+    _feedback.logout();
     _timer?.cancel();
     final route = _alertRoute;
     final navigator = _alertNavigator;
@@ -118,6 +154,7 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
       ref.read(appResumeTickProvider.notifier).resumed();
       unawaited(ref.read(todayOrdersProvider.notifier).refresh());
     } else {
+      _snapshot++;
       _feedback.suspend();
       _timer?.cancel();
       _timer = null;
@@ -145,12 +182,19 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
     ) {
       final previousAccount = previous?.value?.profile.id;
       final nextAccount = next.value?.profile.id;
-      if (previousAccount != null && previousAccount != nextAccount) {
+      if (previousAccount != nextAccount &&
+          (previousAccount != null || nextAccount != null)) {
+        _snapshot++;
         _sessionEnded = nextAccount == null;
         _timer?.cancel();
         _timer = null;
         _feedback.logout();
         ref.read(orderAlertsProvider.notifier).clearMemory();
+        if (_alertRoute != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _closeAlert();
+          });
+        }
         if (!_sessionEnded && _isResumed) {
           _feedback.resume();
           _startPolling();

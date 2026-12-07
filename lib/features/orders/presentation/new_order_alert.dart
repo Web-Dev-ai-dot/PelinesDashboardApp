@@ -316,14 +316,25 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
         _finishResolvedDecision();
         return;
       }
-      if (_feedback.orderId == widget.orderId &&
+      final independent =
+          ref
+              .read(orderAlertsProvider)
+              .value
+              ?.acceptedIds
+              .contains(widget.orderId) ??
+          false;
+      if (!independent &&
+          _feedback.orderId == widget.orderId &&
           order.locationId == widget.location.id) {
         _feedback.verify(
           token,
           needsDecision:
               OrderStatusAction.forOrder(order.status, order.fulfillmentType) ==
               OrderStatusAction.acceptOrder,
-          paid: order.paymentStatus.isPaid,
+          paid:
+              order.paymentStatus.isPaid &&
+              (order.status == OrderStatus.pending ||
+                  OrderAlertCoordinator.isAcceptedStatus(order.status)),
         );
       }
     } on Object catch (error) {
@@ -625,7 +636,15 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
                   sheetStyle: true,
                   onConfirmationOpened: _feedback.beginConfirmation,
                   onConfirmationClosed: (confirmed) {
-                    if (_feedback.orderId == widget.orderId &&
+                    final independent =
+                        ref
+                            .read(orderAlertsProvider)
+                            .value
+                            ?.acceptedIds
+                            .contains(widget.orderId) ??
+                        false;
+                    if (!independent &&
+                        _feedback.orderId == widget.orderId &&
                         _feedback.locationId == widget.location.id) {
                       _feedback.endConfirmation(confirmed: confirmed);
                     }

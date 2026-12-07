@@ -1,0 +1,9 @@
+# Avisos de órdenes autoaceptadas
+
+El primer refresco completo de cada cuenta y sucursal establece una referencia. Los pedidos que ya aparecen en ese refresco forman el historial. Los avisos locales pendientes de aceptación permanecen en su cola existente. Tras una interrupción breve, un pedido autoaceptado desconocido se considera nuevo si el servidor indica que se creó después de la referencia o si se observó pendiente y sin pagar antes de que pasara a pagado. La app solo puede evaluar pedidos incluidos en las respuestas de la API.
+
+Un pedido pagado que se detecta por primera vez como confirmado, en preparación o listo tiene un aviso breve independiente del diálogo. Cada aviso vuelve a consultar el detalle antes de reproducirse. Un fallo temporal del detalle mantiene pendiente el aviso mientras dure su ventana. Una orden cancelada, entregada, reembolsada o que dejó de estar pagada se excluye.
+
+Los avisos breves comparten reproductor con los avisos de aceptación manual y Probar sonido. Se espacian las reproducciones. Un intento recuperable de audio puede repetirse hasta tres intentos en total, dentro de dos minutos. La marca de reproducción iniciada viene del reproductor. Android conserva la omisión por política del dispositivo. Al volver al primer plano, un refresco válido y una verificación del detalle preceden a la reanudación. El cambio de cuenta o sucursal descarta los avisos breves de ese ámbito.
+
+Para validar en TestFlight, abre Mi perfil y usa Probar sonido con el modo silencio de iOS activado y desactivado. Con la app autenticada en primer plano y usando un entorno de prueba autorizado, verifica un pedido autoaceptado, varios pedidos seguidos y un pedido que aún requiere aceptación. Comprueba que el aviso de este último conserve la repetición y que Probar sonido no se superponga. Sal al fondo y vuelve para comprobar que las reproducciones se pausen y que solo se recuperen pedidos nuevos.

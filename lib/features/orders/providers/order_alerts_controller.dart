@@ -38,12 +38,14 @@ class OrderAlertsState {
     this.knownIds = const <String>[],
     this.unseenIds = const <String>[],
     this.version = 0,
+    this.acceptedIds = const <String>[],
   });
 
   final String? locationId;
   final List<String> knownIds;
   final List<String> unseenIds;
   final int version;
+  final List<String> acceptedIds;
 
   int get unseenCount => unseenIds.length;
 }
@@ -53,8 +55,17 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
   Future<void> _serial = Future<void>.value();
   int _epoch = 0;
   String? _storeKey;
+  DateTime? _baseline;
+  Set<String> _waitingForPayment = {};
 
-  void invalidatePendingSnapshots() => _epoch++;
+  void invalidatePendingSnapshots({bool resetScope = false}) {
+    _epoch++;
+    if (resetScope) {
+      _storeKey = null;
+      _baseline = null;
+      _waitingForPayment.clear();
+    }
+  }
 
   @override
   Future<OrderAlertsState> build() async => const OrderAlertsState();
@@ -64,6 +75,7 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
     required List<OrderSummary> orders,
     required bool mayPlaySound,
     String? accountId,
+    DateTime? snapshotAt,
   }) {
     final epoch = _epoch;
     final key = accountId == null
@@ -73,7 +85,7 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
     _serial = _serial
         .then((_) async {
           if (ref.mounted && epoch == _epoch) {
-            await _processSnapshot(locationId, key, orders, epoch);
+            await _processSnapshot(locationId, key, orders, epoch, snapshotAt);
           }
           done.complete();
         })
@@ -88,6 +100,7 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
     String key,
     List<OrderSummary> orders,
     int epoch,
+    DateTime? snapshotAt,
   ) async {
     final OrderAlertStore store = ref.read(orderAlertStoreProvider);
     final StoredOrderAlerts? stored = await store.read(key);
@@ -95,6 +108,13 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
     final bool sameLocation =
         _storeKey == key && state.value?.locationId == locationId;
     _storeKey = key;
+    if (!sameLocation) {
+      _baseline = snapshotAt;
+      _waitingForPayment = {};
+    }
+    final accepted = sameLocation
+        ? state.value!.acceptedIds.toSet()
+        : <String>{};
     final List<String> known = sameLocation
         ? List<String>.of(state.value!.knownIds)
         : List<String>.of(stored?.knownIds ?? const <String>[]);
@@ -109,22 +129,44 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
         .where(_isOperational)
         .map((OrderSummary order) => order.id)
         .toSet();
-    final List<String> eligibleIds = locationOrders
-        .where(_isAlertEligible)
-        .map((OrderSummary order) => order.id)
-        .toList(growable: false);
+    final baseline = _baseline;
+    final eligible = locationOrders.where((order) {
+      if (!_isOperational(order)) return false;
+      if (order.status == OrderStatus.pending) return true;
+      if (baseline == null) return order.status == OrderStatus.confirmed;
+      return order.createdAt.isAfter(baseline) ||
+          _waitingForPayment.contains(order.id);
+    }).toList();
+    _waitingForPayment = {
+      for (final order in locationOrders)
+        if (order.paymentStatus == PaymentStatus.unpaid &&
+            order.status == OrderStatus.pending)
+          order.id,
+    };
+    final acceptedActive = locationOrders
+        .where(
+          (order) =>
+              _isOperational(order) && order.status != OrderStatus.pending,
+        )
+        .map((order) => order.id)
+        .toSet();
+    accepted.retainAll(acceptedActive);
 
     final version = sameLocation ? state.value!.version : stored?.version ?? 0;
-    if (version < StoredOrderAlerts.fullSnapshotVersion) {
-      // Baseline the expanded universe once, retaining the persisted queue.
-      known.addAll(eligibleIds);
+    final startsScope = !sameLocation && snapshotAt != null;
+    if (version < StoredOrderAlerts.fullSnapshotVersion || startsScope) {
+      known.addAll(operationalIds);
+      // Persisted decisions can resume. Already accepted orders from an old
+      // scope must not fall back to the dialog's one-shot sound.
+      if (startsScope) unseen.removeWhere(acceptedActive.contains);
     } else {
       final Set<String> knownSet = known.toSet();
-      final List<String> newIds = eligibleIds
-          .where((String id) => !knownSet.contains(id))
-          .toList(growable: false);
-      known.addAll(newIds);
-      unseen.addAll(newIds.where((String id) => !unseen.contains(id)));
+      final newOrders = eligible.where((order) => knownSet.add(order.id));
+      for (final order in newOrders) {
+        known.add(order.id);
+        if (!unseen.contains(order.id)) unseen.add(order.id);
+        if (order.status != OrderStatus.pending) accepted.add(order.id);
+      }
       // Presentation owns audio/haptics. Detection only maintains the queue.
     }
 
@@ -139,6 +181,7 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
         ...{...known, ...unseen}.where(operationalIds.contains),
       ],
       unseenIds: unseen.toSet().toList(),
+      acceptedIds: accepted.toList(growable: false),
     );
     state = AsyncData<OrderAlertsState>(next);
     try {
@@ -170,6 +213,7 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
     final OrderAlertsState next = OrderAlertsState(
       locationId: locationId,
       knownIds: current.knownIds,
+      acceptedIds: current.acceptedIds,
       version: current.version,
       unseenIds: current.unseenIds.where((String id) => id != orderId).toList(),
     );
@@ -191,16 +235,9 @@ class OrderAlertsController extends AsyncNotifier<OrderAlertsState> {
   }
 
   void clearMemory() {
-    _epoch++;
-    _storeKey = null;
+    invalidatePendingSnapshots(resetScope: true);
     state = const AsyncData<OrderAlertsState>(OrderAlertsState());
   }
-
-  // Alerts require strictly paid orders: a refunded order never alerts.
-  static bool _isAlertEligible(OrderSummary order) =>
-      order.paymentStatus.isPaid &&
-      (order.status == OrderStatus.pending ||
-          order.status == OrderStatus.confirmed);
 
   static bool _isOperational(OrderSummary order) =>
       order.paymentStatus.isPaid &&
