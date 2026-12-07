@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -344,12 +343,12 @@ void main() {
         orders.records['order'] = record(type: 'catering', scheduled: event);
         await scan();
         final job = (await runtime.jobs.list()).single;
-        final paper = latin1.decode(
-          const EscPosTicketRenderer().render(job.ticket),
-        );
+        final runs = <ThermalTextRun>[];
+        const EscPosTicketRenderer().render(job.ticket, onText: runs.add);
+        final paper = runs.map((run) => run.text).join(' ');
         expect(paper, contains('CATERING'));
         expect(paper, contains('Pickup / Event'));
-        expect(paper, contains('2026-09-04 15:00 PDT'));
+        expect(paper, contains('Sep 4, 3:00 PM PDT'));
         now = event.subtract(AutoPrintPolicy.lead);
         await scan();
         expect(runtime.adapter.printCalls, 1);

@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:pelines_admin_app/features/orders/models/order_models.dart';
+import 'package:pelines_admin_app/features/printing/models/ticket_document.dart';
 import 'package:pelines_admin_app/features/printing/application/esc_pos_ticket_renderer.dart';
 import 'package:pelines_admin_app/features/printing/application/ticket_builder.dart';
 import 'package:pelines_admin_app/features/printing/data/network_esc_pos_printer_adapter.dart';
@@ -245,11 +245,11 @@ void main() {
         );
       }
     });
-    test('initializes page, emphasis and ends in feed plus partial cut', () {
+    test('initializes raster output and ends in feed plus partial cut', () {
       final bytes = const EscPosTicketRenderer().render(job().ticket);
       expect(bytes.take(2), [27, 64]);
-      expect(_contains(bytes, [27, 116, 16]), isTrue);
-      expect(_contains(bytes, [29, 33, 17]), isTrue);
+      expect(bytes.skip(2).take(4), [29, 80, 203, 203]);
+      expect(bytes.skip(10).take(4), [29, 118, 48, 0]);
       expect(bytes.skip(bytes.length - 7), [27, 100, 3, 29, 86, 66, 0]);
     });
     test(
@@ -290,20 +290,17 @@ void main() {
               },
             ],
           });
-        final text = latin1.decode(
-          const EscPosTicketRenderer().render(
-            const TicketBuilder().build(OrderDetail.fromJson(json)),
-          ),
+        final text = _ticketText(
+          const TicketBuilder().build(OrderDetail.fromJson(json)),
         );
         for (final expected in [
           'Tualatin',
           'José',
-          '2 x Piña',
+          '2 × Piña',
           'Jalapeño',
           'Tortilla española',
           '¿Sin cebolla?',
-          'Pickup scheduled',
-          '2026-09-08 13:00 PDT',
+          'Pickup Sep 8, 1:00 PM PDT',
           'Visa',
           '4242',
           'SAVE',
@@ -320,11 +317,9 @@ void main() {
       },
     );
     test('refunded ticket carries a REFUNDED / REEMBOLSADO stamp', () {
-      String render(String payment) => latin1.decode(
-        const EscPosTicketRenderer().render(
-          const TicketBuilder().build(
-            OrderDetail.fromJson(orderJson()..['paymentStatus'] = payment),
-          ),
+      String render(String payment) => _ticketText(
+        const TicketBuilder().build(
+          OrderDetail.fromJson(orderJson()..['paymentStatus'] = payment),
         ),
       );
       expect(render('refunded'), contains('REFUNDED / REEMBOLSADO'));
@@ -332,40 +327,21 @@ void main() {
     });
     test('unpaid amount stays unknown', () {
       final json = orderJson()..['paymentStatus'] = 'pending';
-      final text = latin1.decode(
-        const EscPosTicketRenderer().render(
-          const TicketBuilder().build(OrderDetail.fromJson(json)),
-        ),
+      final text = _ticketText(
+        const TicketBuilder().build(OrderDetail.fromJson(json)),
       );
       expect(text, contains('Total'));
       expect(text, isNot(contains('Amount Paid')));
-      expect(text, isNot(contains('PAGADO')));
+      expect(text, isNot(contains('P A G A D O')));
     });
     for (final profile in EscPosPaperProfile.values) {
       test('wraps long data without loss for ${profile.name}', () {
-        final text = latin1.decode(
-          EscPosTicketRenderer(profile: profile)
-              .render(job(notes: 'Z' * 150).ticket),
-        );
-        final note = text.substring(text.lastIndexOf('NOTE\n'));
-        expect('Z'.allMatches(note).length, 150);
-        expect(text, contains('-' * profile.columns));
-        expect(
-          note
-              .split('\n')
-              .where((line) => line.contains('Z'))
-              .every(
-                (line) =>
-                    line
-                        .replaceAll(
-                          RegExp(r'\x1b[\x61\x45].|\x1d\x21.', dotAll: true),
-                          '',
-                        )
-                        .length <=
-                    profile.columns,
-              ),
-          isTrue,
-        );
+        final lines = <ThermalTextRun>[];
+        EscPosTicketRenderer(profile: profile)
+            .render(job(notes: 'Z' * 150).ticket, onText: lines.add);
+        final note = lines.where((run) => run.text.startsWith('Z'));
+        expect(note.map((run) => run.text).join(), 'Z' * 150);
+        expect(note.every((run) => run.x + run.width <= profile.dots), isTrue);
       });
     }
   });
@@ -469,35 +445,41 @@ void main() {
       expect(result.message, contains('unsupported characters'));
       expect(connector.calls, 0);
     });
-    test('Dart socket sends real bytes to loopback and closes', () async {
-      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      final received = Completer<List<int>>();
-      final subscription = server.listen((socket) {
-        final bytes = <int>[];
-        socket.listen(
-          bytes.addAll,
-          onDone: () {
-            socket.destroy();
-            if (!received.isCompleted) received.complete(bytes);
-          },
-        );
-      });
-      try {
-        final config = network(host: '127.0.0.1', port: server.port);
-        final real = NetworkEscPosPrinterAdapter(settings: config);
-        expect(
-          (await real.print(job(config: config))).outcome,
-          PrintOutcome.submitted,
-        );
-        expect(
-          await received.future.timeout(const Duration(seconds: 3)),
-          const EscPosTicketRenderer().render(job(config: config).ticket),
-        );
-      } finally {
-        await subscription.cancel();
-        await server.close();
-      }
-    });
+    test(
+      'Dart socket delivers a long raster ticket to loopback and closes',
+      () async {
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final received = Completer<List<int>>();
+        final subscription = server.listen((socket) {
+          final bytes = <int>[];
+          socket.listen(
+            bytes.addAll,
+            onDone: () {
+              socket.destroy();
+              if (!received.isCompleted) received.complete(bytes);
+            },
+          );
+        });
+        try {
+          final config = network(host: '127.0.0.1', port: server.port);
+          final real = NetworkEscPosPrinterAdapter(settings: config);
+          final longJob = job(
+            config: config,
+            notes: 'Incluir servilletas y cubiertos. ' * 180,
+          );
+          final bytes = const EscPosTicketRenderer().render(longJob.ticket);
+          expect(bytes.length, greaterThan(250000));
+          expect((await real.print(longJob)).outcome, PrintOutcome.submitted);
+          expect(
+            await received.future.timeout(const Duration(seconds: 3)),
+            bytes,
+          );
+        } finally {
+          await subscription.cancel();
+          await server.close();
+        }
+      },
+    );
   });
 
   group('persisted pipeline and selection', () {
@@ -549,15 +531,18 @@ void main() {
           PrintJobStatus.submitted,
         );
         expect(
-          latin1.decode(connector.sockets.single.bytes),
+          connector.sockets.single.bytes,
+          const EscPosTicketRenderer().render(queued.ticket),
+        );
+        expect(
+          _ticketText(queued.ticket),
           allOf(
             contains('TEST / NOT A REAL ORDER'),
-            contains('Tacos de champiñón'),
+            contains('champiñón'),
             contains('Sin cebolla'),
             contains('Discount (SAMPLE)'),
             contains('SIMULATED PAYMENT: card'),
-            contains('[ PAID ]'),
-            contains('PAGADO'),
+            contains('P A G A D O'),
           ),
         );
         expect(runtime.adapter.printCalls, 0);
@@ -651,14 +636,8 @@ void main() {
   });
 }
 
-bool _contains(List<int> source, List<int> pattern) {
-  for (var i = 0; i <= source.length - pattern.length; i++) {
-    if (List.generate(
-      pattern.length,
-      (j) => source[i + j] == pattern[j],
-    ).every((v) => v)) {
-      return true;
-    }
-  }
-  return false;
+String _ticketText(TicketDocument ticket) {
+  final runs = <ThermalTextRun>[];
+  const EscPosTicketRenderer().render(ticket, onText: runs.add);
+  return runs.map((run) => run.text).join('\n');
 }
