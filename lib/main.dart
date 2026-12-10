@@ -6,17 +6,26 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'app/app.dart';
 import 'core/config/app_config.dart';
 import 'core/time/pelines_time.dart';
+import 'features/auth/data/secure_session_storage.dart';
+import 'features/auth/providers/auth_providers.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   PelinesTime.initialize();
 
+  LocalStorage? sessionStorage;
   try {
     AppConfig.validate();
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.android)) {
+      sessionStorage = SecureSessionStorage(projectUrl: AppConfig.supabaseUrl);
+    }
     await Supabase.initialize(
       url: AppConfig.supabaseUrl,
       publishableKey: AppConfig.supabaseAnonKey,
       debug: false,
+      authOptions: FlutterAuthClientOptions(localStorage: sessionStorage),
     );
   } on Object catch (error, stackTrace) {
     if (kDebugMode) {
@@ -28,7 +37,12 @@ Future<void> main() async {
     return;
   }
 
-  runApp(const ProviderScope(child: PelinesAdminApp()));
+  runApp(
+    ProviderScope(
+      overrides: [authLocalStorageProvider.overrideWithValue(sessionStorage)],
+      child: const PelinesAdminApp(),
+    ),
+  );
 }
 
 class ConfigurationErrorApp extends StatelessWidget {

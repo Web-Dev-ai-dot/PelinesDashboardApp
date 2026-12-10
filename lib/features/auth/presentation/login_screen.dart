@@ -48,6 +48,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     final AsyncValue<AdminSession?> auth = ref.watch(authControllerProvider);
     final bool loading = auth.isLoading;
+    final recovering =
+        auth.error is SessionVerificationException ||
+        (loading && ref.read(authRepositoryProvider).hasSession);
     final String? errorMessage = auth.hasError
         ? _messageFor(auth.error!)
         : null;
@@ -97,83 +100,90 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   Text(
-                                    tr(context, 'Sign In'),
+                                    tr(
+                                      context,
+                                      recovering ? 'Verify session' : 'Sign In',
+                                    ),
                                     key: const Key('login-title'),
                                     style: PelinesTypography.pageTitle(
                                       Theme.of(context).textTheme,
                                     )?.copyWith(fontSize: 36),
                                   ),
                                   const SizedBox(height: 32),
-                                  _FieldLabel(tr(context, 'Email')),
-                                  const SizedBox(height: 8),
-                                  TextFormField(
-                                    key: const Key('login-email'),
-                                    controller: _emailController,
-                                    enabled: !loading,
-                                    keyboardType: TextInputType.emailAddress,
-                                    textInputAction: TextInputAction.next,
-                                    autofillHints: const [AutofillHints.email],
-                                    decoration: PelinesControlStyles.input(
-                                      variant: PelinesInputVariant.login,
-                                      hint: tr(
-                                        context,
-                                        'Enter your email address',
-                                      ),
-                                    ),
-                                    validator: (value) =>
-                                        value == null || value.trim().isEmpty
-                                        ? tr(context, 'Enter your email.')
-                                        : null,
-                                  ),
-                                  const SizedBox(height: 20),
-                                  _FieldLabel(tr(context, 'Password')),
-                                  const SizedBox(height: 8),
-                                  TextFormField(
-                                    key: const Key('login-password'),
-                                    controller: _passwordController,
-                                    enabled: !loading,
-                                    obscureText: _obscurePassword,
-                                    textInputAction: TextInputAction.done,
-                                    autofillHints: const [
-                                      AutofillHints.password,
-                                    ],
-                                    onFieldSubmitted: loading
-                                        ? null
-                                        : (_) => _submit(),
-                                    decoration:
-                                        PelinesControlStyles.input(
-                                          variant: PelinesInputVariant.login,
-                                          hint: tr(
-                                            context,
-                                            'Enter your password',
-                                          ),
-                                        ).copyWith(
-                                          suffixIcon: IconButton(
-                                            tooltip: tr(
-                                              context,
-                                              _obscurePassword
-                                                  ? 'Show password'
-                                                  : 'Hide password',
-                                            ),
-                                            onPressed: loading
-                                                ? null
-                                                : () => setState(
-                                                    () => _obscurePassword =
-                                                        !_obscurePassword,
-                                                  ),
-                                            icon: Icon(
-                                              _obscurePassword
-                                                  ? Icons.visibility_outlined
-                                                  : Icons
-                                                        .visibility_off_outlined,
-                                            ),
-                                          ),
+                                  if (!recovering) ...[
+                                    _FieldLabel(tr(context, 'Email')),
+                                    const SizedBox(height: 8),
+                                    TextFormField(
+                                      key: const Key('login-email'),
+                                      controller: _emailController,
+                                      enabled: !loading,
+                                      keyboardType: TextInputType.emailAddress,
+                                      textInputAction: TextInputAction.next,
+                                      autofillHints: const [
+                                        AutofillHints.email,
+                                      ],
+                                      decoration: PelinesControlStyles.input(
+                                        variant: PelinesInputVariant.login,
+                                        hint: tr(
+                                          context,
+                                          'Enter your email address',
                                         ),
-                                    validator: (value) =>
-                                        value == null || value.isEmpty
-                                        ? tr(context, 'Enter your password.')
-                                        : null,
-                                  ),
+                                      ),
+                                      validator: (value) =>
+                                          value == null || value.trim().isEmpty
+                                          ? tr(context, 'Enter your email.')
+                                          : null,
+                                    ),
+                                    const SizedBox(height: 20),
+                                    _FieldLabel(tr(context, 'Password')),
+                                    const SizedBox(height: 8),
+                                    TextFormField(
+                                      key: const Key('login-password'),
+                                      controller: _passwordController,
+                                      enabled: !loading,
+                                      obscureText: _obscurePassword,
+                                      textInputAction: TextInputAction.done,
+                                      autofillHints: const [
+                                        AutofillHints.password,
+                                      ],
+                                      onFieldSubmitted: loading
+                                          ? null
+                                          : (_) => _submit(),
+                                      decoration:
+                                          PelinesControlStyles.input(
+                                            variant: PelinesInputVariant.login,
+                                            hint: tr(
+                                              context,
+                                              'Enter your password',
+                                            ),
+                                          ).copyWith(
+                                            suffixIcon: IconButton(
+                                              tooltip: tr(
+                                                context,
+                                                _obscurePassword
+                                                    ? 'Show password'
+                                                    : 'Hide password',
+                                              ),
+                                              onPressed: loading
+                                                  ? null
+                                                  : () => setState(
+                                                      () => _obscurePassword =
+                                                          !_obscurePassword,
+                                                    ),
+                                              icon: Icon(
+                                                _obscurePassword
+                                                    ? Icons.visibility_outlined
+                                                    : Icons
+                                                          .visibility_off_outlined,
+                                              ),
+                                            ),
+                                          ),
+                                      validator: (value) =>
+                                          value == null || value.isEmpty
+                                          ? tr(context, 'Enter your password.')
+                                          : null,
+                                    ),
+                                  ],
                                   if (errorMessage != null) ...[
                                     const SizedBox(height: 20),
                                     Container(
@@ -207,17 +217,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                       child: Text(tr(context, 'Try again')),
                                     ),
                                   const SizedBox(height: 32),
-                                  FilledButton(
-                                    key: const Key('login-submit'),
-                                    style: PelinesControlStyles.button(
-                                      PelinesButtonVariant.primary,
+                                  if (recovering)
+                                    OutlinedButton(
+                                      onPressed: loading
+                                          ? null
+                                          : ref
+                                                .read(
+                                                  authControllerProvider
+                                                      .notifier,
+                                                )
+                                                .signOut,
+                                      child: Text(tr(context, 'Sign Out')),
+                                    )
+                                  else
+                                    FilledButton(
+                                      key: const Key('login-submit'),
+                                      style: PelinesControlStyles.button(
+                                        PelinesButtonVariant.primary,
+                                      ),
+                                      onPressed: loading ? null : _submit,
+                                      child: PelinesButtonLabel(
+                                        busy: loading,
+                                        label: tr(context, 'Sign In'),
+                                      ),
                                     ),
-                                    onPressed: loading ? null : _submit,
-                                    child: PelinesButtonLabel(
-                                      busy: loading,
-                                      label: tr(context, 'Sign In'),
-                                    ),
-                                  ),
                                   const SizedBox(height: 8),
                                   const Center(child: PrivacyPolicyLink()),
                                 ],
@@ -244,6 +267,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   String _messageFor(Object error) {
     return switch (error) {
+      StoredSessionEndedException() => tr(
+        context,
+        'Your saved session ended. Sign in again.',
+      ),
+      SessionVerificationException() when error.statusCode != 403 => tr(
+        context,
+        'Your session is saved. Reconnect and try again to verify access.',
+      ),
       AdminAccessDeniedException() => tr(
         context,
         'This account does not have administrator access.',

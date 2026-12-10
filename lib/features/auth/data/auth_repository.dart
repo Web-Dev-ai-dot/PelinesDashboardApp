@@ -19,10 +19,12 @@ abstract interface class AuthRepository {
 }
 
 class SupabaseAuthRepository implements AuthRepository, PasswordAuthRepository {
-  SupabaseAuthRepository(SupabaseClient client) : this.withAuth(client.auth);
-  SupabaseAuthRepository.withAuth(this._auth);
+  SupabaseAuthRepository(SupabaseClient client, {LocalStorage? storage})
+    : this.withAuth(client.auth, storage: storage);
+  SupabaseAuthRepository.withAuth(this._auth, {this._storage});
 
   final GoTrueClient _auth;
+  final LocalStorage? _storage;
   bool _passwordBusy = false;
   ({String? token, Future<void> future})? _refreshInFlight;
   String? _lastRefreshedToken;
@@ -52,7 +54,18 @@ class SupabaseAuthRepository implements AuthRepository, PasswordAuthRepository {
   }
 
   @override
-  Future<void> signOut() => _auth.signOut();
+  Future<void> signOut() async {
+    // GoTrue removes the in-memory session synchronously and versions it so a
+    // refresh already on the wire cannot restore it. Await local deletion
+    // independently of whether the server can revoke the session right now.
+    final remote = _auth.signOut().onError<AuthException>((error, stack) {
+      if (_auth.currentSession != null) Error.throwWithStackTrace(error, stack);
+    });
+    await Future.wait([
+      remote,
+      if (_storage != null) _storage.removePersistedSession(),
+    ]);
+  }
 
   @override
   Future<String?> getAccessToken() async {

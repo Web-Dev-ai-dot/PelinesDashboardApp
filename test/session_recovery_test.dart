@@ -5,10 +5,14 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pelines_admin_app/core/api/api_client.dart';
 import 'package:pelines_admin_app/core/api/api_exception.dart';
 import 'package:pelines_admin_app/features/account/data/account_repository.dart';
 import 'package:pelines_admin_app/features/auth/data/auth_repository.dart';
+import 'package:pelines_admin_app/features/auth/data/secure_session_storage.dart';
+import 'package:pelines_admin_app/features/auth/providers/auth_controller.dart';
 import 'package:pelines_admin_app/features/auth/providers/auth_providers.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide Headers;
 
@@ -58,6 +62,19 @@ class _Auth extends GoTrueClient {
   Stream<AuthState> get onAuthStateChange => events.stream;
 
   @override
+  Future<void> signOut({SignOutScope scope = SignOutScope.local}) async {
+    session = null;
+    events.add(
+      const AuthState(
+        AuthChangeEvent.signedOut,
+        null,
+        signOutReason: SignOutReason.userInitiated,
+      ),
+    );
+    if (offline) throw AuthRetryableFetchException();
+  }
+
+  @override
   Future<AuthResponse> refreshSession([String? refreshToken]) async {
     refreshes++;
     final previous = session;
@@ -69,7 +86,13 @@ class _Auth extends GoTrueClient {
     }
     if (revoked) {
       session = null;
-      events.add(const AuthState(AuthChangeEvent.signedOut, null));
+      events.add(
+        const AuthState(
+          AuthChangeEvent.signedOut,
+          null,
+          signOutReason: SignOutReason.sessionExpired,
+        ),
+      );
       throw const AuthException(
         'Session revoked',
         code: 'refresh_token_not_found',
@@ -86,6 +109,7 @@ class _Auth extends GoTrueClient {
 class _Adapter implements HttpClientAdapter {
   final requests = <RequestOptions>[];
   int Function(RequestOptions)? status;
+  String profileId = 'staff-a';
   Future<void> Function()? beforeResponse;
   @override
   Future<ResponseBody> fetch(
@@ -96,7 +120,7 @@ class _Adapter implements HttpClientAdapter {
     requests.add(options);
     await beforeResponse?.call();
     return ResponseBody.fromString(
-      '{"id":"staff-a","role":"admin","createdAt":"2026-01-01","updatedAt":"2026-01-01"}',
+      '{"id":"$profileId","role":"admin","createdAt":"2026-01-01","updatedAt":"2026-01-01"}',
       status?.call(options) ?? 200,
       headers: {
         Headers.contentTypeHeader: [Headers.jsonContentType],
@@ -109,6 +133,7 @@ class _Adapter implements HttpClientAdapter {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _Auth auth;
   late SupabaseAuthRepository repository;
   late _Adapter adapter;
@@ -134,6 +159,108 @@ void main() {
     await auth.events.close();
     auth.dispose();
   });
+
+  test(
+    'SDK restores a session migrated to secure storage after restart',
+    () async {
+      const url = 'https://fixture.supabase.co';
+      const legacyKey = 'sb-fixture-auth-token';
+      final sessionJson = jsonEncode(_session().toJson());
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({legacyKey: sessionJson});
+      final first = SecureSessionStorage(projectUrl: url);
+      await first.initialize();
+      expect(
+        (await SharedPreferences.getInstance()).containsKey(legacyKey),
+        isFalse,
+      );
+      final restarted = SecureSessionStorage(projectUrl: url);
+      final sdk = await Supabase.initialize(
+        url: url,
+        publishableKey: 'fixture-key',
+        authOptions: FlutterAuthClientOptions(
+          localStorage: restarted,
+          detectSessionInUri: false,
+          autoRefreshToken: false,
+        ),
+      );
+      addTearDown(sdk.dispose);
+      expect(sdk.client.auth.currentSession?.user.id, 'staff-a');
+      expect(await restarted.accessToken(), sessionJson);
+      await restarted.removePersistedSession();
+      expect(await restarted.accessToken(), isNull);
+    },
+  );
+
+  test(
+    'explicit logout during expired bootstrap prevents late authentication',
+    () async {
+      auth.session = _session(expired: true);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      auth.beforeRefresh = () {
+        entered.complete();
+        return release.future;
+      };
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(repository),
+          accountRepositoryProvider.overrideWithValue(
+            ApiAccountRepository(client),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final bootstrap = container.read(authControllerProvider.future);
+      await entered.future;
+      expect(adapter.requests, isEmpty);
+      await container.read(authControllerProvider.notifier).signOut();
+      expect(auth.session, isNull);
+      release.complete();
+      expect(await bootstrap, isNull);
+      await container.pump();
+      expect(container.read(authControllerProvider).value, isNull);
+      expect(adapter.requests, isEmpty);
+    },
+  );
+
+  test('explicit logout removes saved data even when offline', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    final storage = SecureSessionStorage(
+      projectUrl: 'https://fixture.supabase.co',
+    );
+    await storage.initialize();
+    await storage.persistSession(jsonEncode(_session().toJson()));
+    final local = SupabaseAuthRepository.withAuth(auth, storage: storage);
+    auth.offline = true;
+    await local.signOut();
+    expect(auth.currentSession, isNull);
+    expect(await storage.hasAccessToken(), isFalse);
+  });
+
+  test(
+    'revoked restored token clears access and reports why sign-in is needed',
+    () async {
+      auth.session = _session(expired: true);
+      auth.revoked = true;
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(repository),
+          accountRepositoryProvider.overrideWithValue(
+            ApiAccountRepository(client),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await expectLater(
+        container.read(authControllerProvider.future),
+        throwsA(isA<StoredSessionEndedException>()),
+      );
+      expect(auth.session, isNull);
+      expect(adapter.requests, isEmpty);
+    },
+  );
 
   test(
     'expired restored session holds concurrent API requests for one refresh',
@@ -308,6 +435,40 @@ void main() {
       expect(adapter.requests.length, 1);
     },
   );
+
+  test('a different SDK account must verify its own profile', () async {
+    final container = ProviderContainer(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(repository),
+        accountRepositoryProvider.overrideWithValue(
+          ApiAccountRepository(client),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    expect(
+      (await container.read(authControllerProvider.future))?.profile.id,
+      'staff-a',
+    );
+
+    final releaseResponse = Completer<void>();
+    final requestStarted = Completer<void>();
+    adapter.beforeResponse = () {
+      requestStarted.complete();
+      return releaseResponse.future;
+    };
+    adapter.profileId = 'staff-b';
+    auth.session = _session(id: 'staff-b', revision: 2);
+    auth.events.add(AuthState(AuthChangeEvent.signedIn, auth.session));
+    await requestStarted.future;
+    expect(container.read(authControllerProvider).asData, isNull);
+
+    releaseResponse.complete();
+    expect(
+      (await container.read(authControllerProvider.future))?.profile.id,
+      'staff-b',
+    );
+  });
 
   test(
     '401 for old account cannot refresh or retry under a different account',

@@ -9,6 +9,8 @@
     </queries>
     <application
         android:label="Pelines Admin"
+        android:fullBackupContent="@xml/session_backup_rules"
+        android:dataExtractionRules="@xml/session_data_extraction_rules"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">

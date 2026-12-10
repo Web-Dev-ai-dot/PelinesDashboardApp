@@ -56,7 +56,7 @@ final routerProvider = Provider<GoRouter>((Ref ref) {
       final AsyncValue<AdminSession?> auth = ref.read(authControllerProvider);
       final AuthRouteStatus status = auth.isLoading
           ? AuthRouteStatus.loading
-          : auth.value != null
+          : auth.asData?.value != null
           ? AuthRouteStatus.authenticated
           : AuthRouteStatus.unauthenticated;
       return authRedirect(

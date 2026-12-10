@@ -8,8 +8,13 @@ import '../models/admin_session.dart';
 import '../models/password_change.dart';
 import 'auth_controller.dart';
 
+final authLocalStorageProvider = Provider<LocalStorage?>((_) => null);
+
 final authRepositoryProvider = Provider<AuthRepository>((Ref ref) {
-  return SupabaseAuthRepository(Supabase.instance.client);
+  return SupabaseAuthRepository(
+    Supabase.instance.client,
+    storage: ref.watch(authLocalStorageProvider),
+  );
 });
 
 final passwordAuthRepositoryProvider = Provider<PasswordAuthRepository?>((ref) {
@@ -69,4 +74,7 @@ final accountRepositoryProvider = Provider<AccountRepository>((ref) {
 });
 
 final authControllerProvider =
-    AsyncNotifierProvider<AuthController, AdminSession?>(AuthController.new);
+    AsyncNotifierProvider<AuthController, AdminSession?>(
+      AuthController.new,
+      retry: (_, _) => null,
+    );

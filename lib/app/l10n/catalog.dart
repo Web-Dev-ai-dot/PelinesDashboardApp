@@ -1,5 +1,8 @@
 // English source messages and their Spanish UI translations. Backend values are never catalog keys.
 const spanishCatalog = <String, String>{
+  'Verify session': 'Verificar sesión',
+  'Your saved session ended. Sign in again.': 'Tu sesión guardada terminó. Vuelve a iniciar sesión.',
+  'Your session is saved. Reconnect and try again to verify access.': 'Tu sesión sigue guardada. Reconéctate e inténtalo de nuevo para verificar el acceso.',
   'Auto-print diagnostics': 'Diagnóstico de autoimpresión',
   'Last successful orders refresh': 'Última actualización exitosa de pedidos',
   'Last orders refresh error': 'Último error al actualizar pedidos',
