@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../app/l10n/admin_localizations.dart';
 import '../../../core/api/api_exception.dart';
@@ -291,6 +292,22 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
                     child: NewOrderAlertQueue(
                       location: location,
                       onEmpty: _closeAlert,
+                      onViewOrder: (id) {
+                        if (!mounted ||
+                            _sessionEnded ||
+                            ref.read(currentLocationProvider).value?.id !=
+                                location.id) {
+                          return;
+                        }
+                        final router = GoRouter.maybeOf(context);
+                        if (router != null) {
+                          unawaited(
+                            router.push(
+                              '/app/orders/${Uri.encodeComponent(id)}',
+                            ),
+                          );
+                        }
+                      },
                     ),
                   ),
                 ),

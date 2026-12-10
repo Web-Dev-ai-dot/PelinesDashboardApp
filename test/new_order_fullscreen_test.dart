@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -35,6 +39,7 @@ OrderDetail _detail(
   OrderStatus status = OrderStatus.pending,
   PaymentStatus payment = PaymentStatus.paid,
   bool longAddress = false,
+  String? addressOverride,
   bool rich = false,
   int itemCount = 1,
   DateTime? scheduled,
@@ -89,9 +94,11 @@ OrderDetail _detail(
     ],
   },
   'deliveryAddress': {
-    'line1': longAddress
-        ? List.filled(90, 'Long delivery address').join(' ')
-        : '123 Main St',
+    'line1':
+        addressOverride ??
+        (longAddress
+            ? List.filled(90, 'Long delivery address').join(' ')
+            : '123 Main St'),
     'city': 'Troutdale',
   },
 });
@@ -322,27 +329,31 @@ Future<_Harness> _pump(
     await container.read(todayOrdersProvider.future);
   }
   await tester.pumpWidget(
-    UncontrolledProviderScope(
-      container: container,
-      child: MaterialApp(
-        locale: Locale(language),
-        supportedLocales: AdminLocalizations.supportedLocales,
-        localizationsDelegates: const [
-          AdminLocalizations.delegate,
-          ...GlobalMaterialLocalizations.delegates,
-        ],
-        theme: platform == null
-            ? AppTheme.light
-            : AppTheme.light.copyWith(platform: platform),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
-        ),
-        home: OrderAlertShell(
-          child:
-              child ??
-              const Scaffold(body: TextField(key: Key('underlying-draft'))),
+    RepaintBoundary(
+      key: const Key('alert-capture-root'),
+      child: UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          locale: Locale(language),
+          supportedLocales: AdminLocalizations.supportedLocales,
+          localizationsDelegates: const [
+            AdminLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          theme: platform == null
+              ? AppTheme.light
+              : AppTheme.light.copyWith(platform: platform),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: OrderAlertShell(
+            child:
+                child ??
+                const Scaffold(body: TextField(key: Key('underlying-draft'))),
+          ),
         ),
       ),
     ),
@@ -357,6 +368,108 @@ Future<_Harness> _pump(
 }
 
 void main() {
+  final captureDirectory =
+      Platform.environment['PELINES_ALERT_CAPTURE_DIRECTORY'];
+  if (captureDirectory != null && captureDirectory.isNotEmpty) {
+    setUpAll(() async {
+      await (FontLoader('Work Sans')..addFont(
+            rootBundle.load(
+              'assets/fonts/work_sans/WorkSans-VariableFont_wght.ttf',
+            ),
+          ))
+          .load();
+      await (FontLoader('Bree Serif')..addFont(
+            rootBundle.load('assets/fonts/bree_serif/BreeSerif-Regular.ttf'),
+          ))
+          .load();
+      await (FontLoader(
+        'MaterialIcons',
+      )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    });
+  }
+  for (final (label, size, scale, language) in [
+    ('tablet-horizontal', const Size(1180, 820), 1.0, 'es'),
+    ('tablet-vertical', const Size(820, 1180), 1.0, 'en'),
+    ('movil-texto-ampliado', const Size(390, 844), 1.8, 'es'),
+  ]) {
+    for (final accepted in [false, true]) {
+      testWidgets('visible alert state $label accepted=$accepted', (
+        tester,
+      ) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final h = await _pump(
+          tester,
+          cancel: true,
+          scale: scale,
+          language: language,
+          child: const Scaffold(body: Center(child: Text('Pelines Admin'))),
+        );
+        h.repo.orders['DEMO-12345678901234'] = _detail(
+          'DEMO-12345678901234',
+          status: accepted ? OrderStatus.confirmed : OrderStatus.pending,
+          rich: true,
+          itemCount: 5,
+          addressOverride: '410 Avenida Demostración, edificio norte, entrada lateral junto al estacionamiento de visitantes',
+          scheduled: DateTime.utc(2026, 12, 10, 20, 15),
+        );
+        await h.emit(tester);
+        expect(find.byKey(const Key('alert-decision-status')), findsOneWidget);
+        expect(
+          find.text(
+            language == 'es'
+                ? (accepted
+                      ? 'Aceptada automáticamente'
+                      : 'Requiere aceptación')
+                : (accepted ? 'Automatically accepted' : 'Acceptance required'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('alert-order-timing')), findsOneWidget);
+        expect(
+          find.byKey(const Key('alert-view-order')),
+          accepted ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.byKey(const Key('alert-accept')),
+          accepted ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('cancel-order-action')),
+          accepted ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('alert-acknowledge')),
+          accepted ? findsOneWidget : findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+
+        final directory =
+            Platform.environment['PELINES_ALERT_CAPTURE_DIRECTORY'];
+        if (directory != null && directory.isNotEmpty) {
+          final surface = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(const Key('alert-capture-root')),
+          );
+          await tester.runAsync(() async {
+            final image = await surface.toImage(pixelRatio: 1);
+            try {
+              final png = (await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              ))!;
+              final suffix = accepted ? 'autoaceptada' : 'manual';
+              await File('$directory/$label-$suffix.png')
+                  .writeAsBytes(png.buffer.asUint8List());
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+      });
+    }
+  }
+
   testWidgets(
     'autoaccepted arrivals sound while the manual decision stays open',
     (tester) async {
@@ -987,7 +1100,7 @@ void main() {
           );
           await tester.tapAt(Offset(width / 2, rect.top / 2));
           await tester.drag(
-            find.byKey(const Key('alert-order-summary')),
+            find.text(language == 'es' ? 'Nueva orden' : 'New order'),
             const Offset(0, 220),
           );
           await tester.binding.handlePopRoute();
@@ -1010,12 +1123,17 @@ void main() {
           );
           expect(find.text(delivery ? 'CATERING' : 'REGULAR'), findsOneWidget);
           expect(find.text('María Customer'), findsOneWidget);
-          expect(find.textContaining('respond'), findsOneWidget);
+          expect(
+            find.text(
+              language == 'es' ? 'Requiere aceptación' : 'Acceptance required',
+            ),
+            findsOneWidget,
+          );
           expect(
             find.textContaining(
               delivery ? 'Hora del Pacífico' : 'Pacific time',
             ),
-            findsOneWidget,
+            findsNWidgets(2),
           );
           expect(find.text('2× Item 19'), findsOneWidget);
           expect(find.textContaining('Salsa: Verde'), findsNWidgets(20));
@@ -1027,7 +1145,7 @@ void main() {
             findsOneWidget,
           );
           expect(find.text(r'$30.00'), findsOneWidget);
-          final total = find.byKey(const Key('alert-total'));
+          final total = find.text(r'$30.00');
           final footerBefore = tester.getRect(
             find.byKey(const Key('alert-footer')),
           );
@@ -1432,9 +1550,7 @@ void main() {
         );
         await h.emit(tester);
         expect(
-          find.text(
-            language == 'es' ? 'Nueva orden recibida' : 'New order received',
-          ),
+          find.text(language == 'es' ? 'Nueva orden' : 'New order'),
           findsOneWidget,
         );
         expect(find.text('María Customer'), findsOneWidget);
@@ -1444,7 +1560,7 @@ void main() {
           find.textContaining(
             language == 'es' ? 'Hora del Pacífico' : 'Pacific time',
           ),
-          findsOneWidget,
+          findsNWidgets(2),
         );
         final accept = find.byKey(const Key('alert-accept'));
         final cancel = find.byKey(const Key('cancel-order-action'));

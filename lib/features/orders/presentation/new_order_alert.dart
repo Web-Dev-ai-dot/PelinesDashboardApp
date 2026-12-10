@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/theme/pelines_components.dart';
 import '../../../app/theme/pelines_tokens.dart';
 import '../../../core/api/api_exception.dart';
+import '../../../core/time/pelines_time.dart';
 import '../../locations/models/location.dart';
 import '../../locations/providers/locations_providers.dart';
 import '../models/order_models.dart';
@@ -17,6 +18,7 @@ import '../providers/order_alert_coordinator.dart';
 import '../providers/orders_providers.dart';
 import 'cancel_order_action.dart';
 import 'order_parity_content.dart';
+import 'order_ui_helpers.dart';
 import '../../../app/theme/app_theme.dart';
 
 // Prevents an already-open Detail beneath the modal from acknowledging a new
@@ -68,7 +70,11 @@ class _AlertSheetLayout extends StatelessWidget {
             children: [
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: constraints.maxHeight * .45,
+                  maxHeight:
+                      constraints.maxHeight *
+                      (MediaQuery.textScalerOf(context).scale(1) > 1.4
+                          ? .53
+                          : .45),
                 ),
                 child: SingleChildScrollView(child: header),
               ),
@@ -94,10 +100,12 @@ class NewOrderAlertQueue extends ConsumerStatefulWidget {
   const NewOrderAlertQueue({
     required this.location,
     required this.onEmpty,
+    required this.onViewOrder,
     super.key,
   });
   final Location location;
   final VoidCallback onEmpty;
+  final ValueChanged<String> onViewOrder;
   @override
   ConsumerState<NewOrderAlertQueue> createState() => _NewOrderAlertQueueState();
 }
@@ -159,6 +167,7 @@ class _NewOrderAlertQueueState extends ConsumerState<NewOrderAlertQueue> {
               location: widget.location,
               count: 1 + ids.where((id) => id != _current).length,
               onComplete: _complete,
+              onViewOrder: widget.onViewOrder,
             ),
     );
   }
@@ -170,12 +179,14 @@ class _NewOrderDecision extends ConsumerStatefulWidget {
     required this.location,
     required this.count,
     required this.onComplete,
+    required this.onViewOrder,
     super.key,
   });
   final String orderId;
   final Location location;
   final int count;
   final Future<void> Function() onComplete;
+  final ValueChanged<String> onViewOrder;
   @override
   ConsumerState<_NewOrderDecision> createState() => _NewOrderDecisionState();
 }
@@ -455,11 +466,28 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
         _error == null &&
         order != null &&
         order.locationId == widget.location.id;
-    final needsDecision =
-        safe &&
+    final inScope = order != null && order.locationId == widget.location.id;
+    final manualStatus =
+        inScope &&
         order.paymentStatus.isPaid &&
         OrderStatusAction.forOrder(order.status, order.fulfillmentType) ==
             OrderStatusAction.acceptOrder;
+    final accepted =
+        inScope &&
+        order.paymentStatus.isPaid &&
+        OrderAlertCoordinator.isAcceptedStatus(order.status);
+    final automatic =
+        accepted &&
+        (ref
+                .watch(orderAlertsProvider)
+                .value
+                ?.acceptedIds
+                .contains(widget.orderId) ??
+            false);
+    final needsDecision = safe && manualStatus;
+    const headerRed = Color(0xFFB71C24);
+    final tablet = MediaQuery.sizeOf(context).width >= 600;
+    final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.4;
     final canCancel =
         needsDecision &&
         ref.watch(orderCancellationEnabledProvider) &&
@@ -469,74 +497,137 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
     final canDefer =
         !_completed && !busy && !_requiresRefresh && (safe || missing);
     return _AlertSheetLayout(
-      header: Padding(
+      header: ColoredBox(
         key: const Key('alert-header'),
-        padding: const EdgeInsets.all(PelinesSpacing.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      tr(context, 'New order received'),
-                      style: PelinesTypography.sectionTitle(
-                        Theme.of(context).textTheme,
+        color: headerRed,
+        child: Padding(
+          padding: EdgeInsets.all(tablet ? 24 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        AdminLocalizations.of(context)
+                            .text('New order', key: 'alert.New order'),
+                        style: TextStyle(
+                          fontFamily: PelinesTypography.headingFamily,
+                          color: Colors.white,
+                          fontSize: tablet ? 34 : (largeText ? 21 : 28),
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                IconButton(
-                  key: const Key('alert-mute'),
-                  tooltip: tr(context, 'Mute'),
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
+                  IconButton(
+                    key: const Key('alert-mute'),
+                    color: Colors.white,
+                    tooltip: tr(context, 'Mute'),
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    icon: const Icon(Icons.volume_off_outlined, size: 20),
+                    onPressed: _feedback.mute,
                   ),
-                  icon: const Icon(Icons.volume_off_outlined, size: 20),
-                  onPressed: _feedback.mute,
-                ),
-                IconButton(
-                  key: const Key('alert-defer'),
-                  tooltip: tr(context, 'Decide later'),
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: const Icon(Icons.close, size: 20),
-                  onPressed: canDefer
-                      ? () {
-                          // Acknowledge this local alert only. Never resolve
-                          // an order or hide an in-flight/uncertain mutation.
-                          final current = ref.read(
-                            orderMutationProvider(widget.orderId),
-                          );
-                          if (_completed ||
-                              _acting ||
-                              _loading ||
-                              _requiresRefresh ||
-                              current.isBusy ||
-                              current.phase == OrderMutationPhase.error ||
-                              ref
-                                  .read(orderNotesProvider(widget.orderId))
-                                  .isBusy) {
-                            return;
+                  IconButton(
+                    key: const Key('alert-defer'),
+                    color: Colors.white,
+                    disabledColor: Colors.white54,
+                    tooltip: tr(
+                      context,
+                      accepted ? 'Close notice' : 'Decide later',
+                    ),
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: canDefer
+                        ? () {
+                            // Acknowledge this local alert only. Never resolve
+                            // an order or hide an in-flight/uncertain mutation.
+                            final current = ref.read(
+                              orderMutationProvider(widget.orderId),
+                            );
+                            if (_completed ||
+                                _acting ||
+                                _loading ||
+                                _requiresRefresh ||
+                                current.isBusy ||
+                                current.phase == OrderMutationPhase.error ||
+                                ref
+                                    .read(orderNotesProvider(widget.orderId))
+                                    .isBusy) {
+                              return;
+                            }
+                            unawaited(_finish());
                           }
-                          unawaited(_finish());
-                        }
-                      : null,
+                        : null,
+                  ),
+                ],
+              ),
+              if (manualStatus || accepted) ...[
+                const SizedBox(height: 4),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      accepted
+                          ? Icons.check_circle_outline
+                          : Icons.pending_actions,
+                      color: Colors.white,
+                      size: 21,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        tr(
+                          context,
+                          automatic
+                              ? 'Automatically accepted'
+                              : accepted
+                              ? 'Accepted'
+                              : 'Acceptance required',
+                        ),
+                        key: const Key('alert-decision-status'),
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: tablet ? 17 : 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
-            if (order != null)
-              Text(
-                '${tr(context, 'Order')} ${order.orderNumber} · ${tr(context, 'respond to accept or decline')}',
-                key: const Key('alert-order-summary'),
-                style: const TextStyle(color: PelinesColors.textSecondary),
-              ),
-          ],
+              if (order != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '${tr(context, 'Order')} ${order.orderNumber}',
+                  key: const Key('alert-order-summary'),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: tablet ? 22 : 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '${tr(context, fulfillmentLabel(order.fulfillmentType))} · '
+                  '${PelinesTime.formatDateTime(order.scheduledFor ?? order.createdAt)} '
+                  '${tr(context, 'Pacific time')}',
+                  key: const Key('alert-order-timing'),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: tablet ? 16 : 14,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
       content: Padding(
@@ -612,14 +703,33 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
                               .text('Accept order', key: 'alert.Accept order'),
                   ),
                 ),
-              if (canAcknowledge)
-                FilledButton(
-                  key: const Key('alert-acknowledge'),
+              if (accepted && canAcknowledge)
+                FilledButton.icon(
+                  key: const Key('alert-view-order'),
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(56),
+                    backgroundColor: headerRed,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(48, 56),
+                  ),
+                  onPressed: () async {
+                    final view = widget.onViewOrder;
+                    final id = widget.orderId;
+                    await _finish();
+                    view(id);
+                  },
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: Text(tr(context, 'View order')),
+                ),
+              if (canAcknowledge)
+                OutlinedButton(
+                  key: const Key('alert-acknowledge'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 56),
                   ),
                   onPressed: _finish,
-                  child: Text(tr(context, 'Acknowledge')),
+                  child: Text(
+                    tr(context, accepted ? 'Close notice' : 'Acknowledge'),
+                  ),
                 ),
               if (canCancel)
                 CancelOrderAction(
