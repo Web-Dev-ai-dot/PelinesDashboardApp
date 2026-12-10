@@ -17,6 +17,9 @@ class AuthController extends AsyncNotifier<AdminSession?> {
   bool _signingOut = false;
   bool _sessionEnded = false;
   bool _signingIn = false;
+  bool _verifyingSavedSession = false;
+
+  bool get isVerifyingSavedSession => _verifyingSavedSession && !_signingOut;
 
   @override
   Future<AdminSession?> build() async {
@@ -59,10 +62,14 @@ class AuthController extends AsyncNotifier<AdminSession?> {
     );
     ref.onDispose(subscription.cancel);
 
-    if (!_auth.hasSession) {
-      return null;
+    _verifyingSavedSession = _auth.hasSession;
+    if (!_verifyingSavedSession) return null;
+    final revision = _revision;
+    try {
+      return await _loadAdminProfile();
+    } finally {
+      if (revision == _revision) _verifyingSavedSession = false;
     }
-    return _loadAdminProfile();
   }
 
   Future<void> signIn({required String email, required String password}) async {
@@ -89,17 +96,22 @@ class AuthController extends AsyncNotifier<AdminSession?> {
   Future<void> retrySession() async {
     if (state.isLoading || _signingOut || _signingIn) return;
     final revision = ++_revision;
+    _verifyingSavedSession = _auth.hasSession;
     state = const AsyncLoading<AdminSession?>();
     final result = await AsyncValue.guard(() async {
       if (!_auth.hasSession) return null;
       return _loadAdminProfile();
     });
-    if (ref.mounted && revision == _revision) state = result;
+    if (ref.mounted && revision == _revision) {
+      _verifyingSavedSession = false;
+      state = result;
+    }
   }
 
   Future<void> signOut() async {
     if (_signingOut) return;
     _signingOut = true;
+    _verifyingSavedSession = false;
     _sessionEnded = false;
     final revision = ++_revision;
     state = const AsyncLoading<AdminSession?>();

@@ -50,7 +50,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final bool loading = auth.isLoading;
     final recovering =
         auth.error is SessionVerificationException ||
-        (loading && ref.read(authRepositoryProvider).hasSession);
+        (loading &&
+            ref.read(authControllerProvider.notifier).isVerifyingSavedSession);
     final String? errorMessage = auth.hasError
         ? _messageFor(auth.error!)
         : null;
