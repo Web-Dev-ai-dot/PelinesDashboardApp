@@ -1,6 +1,6 @@
 # Pelines Admin · TestFlight interno
 
-El workflow prepara **1.0.2 (12)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 12 siga libre.
+El workflow prepara **1.0.2 (13)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 13 siga libre.
 
 En el proyecto existente de Codemagic, verifica el perfil App Store y el certificado Apple Distribution vigentes para el equipo `B4YBH74VKG`. Conserva el grupo `apple_upload` y su cuenta autorizada. Configura estas variables de aplicación en `pelines_production`.
 
@@ -8,17 +8,22 @@ En el proyecto existente de Codemagic, verifica el perfil App Store y el certifi
 |---|---|
 | `PELINES_PRODUCTION_SUPABASE_ANON_KEY` | Clave cliente **Secret** del proyecto de producción. El workflow rechaza claves secretas y JWT distintos de `anon` del proyecto. |
 
-En Codemagic elige **Start new build**, la rama `release/admin-app-refunds` y el workflow `ios-production-testflight`. La versión y el número ya están en `codemagic.yaml`. El workflow registra el SHA y los destinos de producción, pasa los defines al build iOS y valida el bundle y la firma. Tras comprobar la versión y el build dentro del IPA y validarlo con Apple, lo sube automáticamente con `altool` y el grupo existente `apple_upload`.
+En Codemagic elige **Start new build**, la rama `feat/thermal-ticket-visual` y el workflow `ios-production-testflight`. La versión y el número ya están en `codemagic.yaml`. El workflow registra el SHA y los destinos de producción, pasa los defines al build iOS y valida el bundle y la firma. Tras comprobar la versión y el build dentro del IPA y validarlo con Apple, lo sube automáticamente con `altool` y el grupo existente `apple_upload`.
 
 En App Store Connect, abre **Pelines Admin → TestFlight → Internal Testing** y verifica que el grupo autorizado tenga distribución automática. Apple procesa la carga antes de hacerla disponible. Si requiere información adicional, resuélvela en el build en App Store Connect. El IPA se exporta para App Store Connect con la opción de pruebas exclusivamente internas desactivada. Puedes probar el mismo build con el grupo interno y seleccionarlo más adelante para revisión pública. La revisión pública se inicia por separado en App Store Connect.
 
+El proyecto apunta a iOS 15. El paquete nativo de almacenamiento seguro fijado por `pubspec.lock` admite iOS 13 y se resuelve mediante SwiftPM. La app usa el grupo privado de Keychain que corresponde a su identidad de firma. El workflow comprueba que el IPA exportado contenga Work Sans y el WAV de alertas antes de subirlo.
+
+
 ## Prueba física del build instalado
 
-1. Mantén una sola tablet de autoimpresión por sucursal. Abre los ajustes de impresión, guarda la impresora de red y utiliza **Test Print**. Comprueba versión, build, enlace de privacidad y ausencia de controles de simulación en release.
-2. Comprueba que las opciones automáticas empiecen apagadas en una instalación nueva o al actualizar desde una versión sin activación. Habilita la impresión y activa los tipos de pedido para la cuenta y sucursal elegidas. Mantén abierta la app autenticada.
-3. Con pedidos de prueba autorizados, verifica un ASAP al confirmarlo y pagarlo, un regular antes y después del límite de 30 minutos y un catering cuyo ticket muestre la hora del evento. Comprueba que catering solo produzca un ticket automático.
-4. Envía la app al fondo, vuelve al primer plano y verifica la recuperación de pendientes. Repite con una desconexión. Si se registra un fallo antes del envío, usa el reintento manual. Para un resultado incierto, revisa el papel antes de actuar. Comprueba que las actualizaciones repetidas y la impresión manual no dupliquen el ticket.
-5. Contrasta `Submitted` con la salida física. `Submitted` indica que se transmitieron datos por la conexión.
+1. Actualiza desde el build anterior sin desinstalar, con una sesión de prueba iniciada. Comprueba que abre la sucursal correcta sin pedir credenciales, cierra y vuelve a abrir la app y repite después de reiniciar y desbloquear el dispositivo. Para probar la recuperación, abre sin conexión, recupera la red y reintenta la verificación.
+2. En **Mi perfil → Alertas de pedidos → Probar sonido**, escucha el aviso con el modo silencio activado y desactivado. Mantén la app en primer plano, sube el volumen del dispositivo y verifica la salida de audio seleccionada.
+3. Con pedidos autorizados de prueba, recibe una orden autoaceptada. Verifica el sonido, el estado **Aceptada automáticamente**, **Ver pedido** y el cierre del aviso. Recibe varias consecutivas mientras hay una decisión manual abierta. Comprueba que cada aviso suena y que ninguno desplaza la decisión manual. En el aviso **Requiere aceptación**, comprueba que aceptar y rechazar se distinguen y conservan sus confirmaciones.
+4. Usa **Test Print** en la Epson TM-m30II. Verifica el logo, acentos, recuadro PAID, marca TEST y pago simulado. Repite con un pedido completo y uno largo para comprobar continuidad, contraste, alineación, velocidad, avance y corte.
+5. Mantén una sola tablet de autoimpresión por sucursal, con sesión iniciada y la app en primer plano. Confirma los tipos activos y la fecha de activación. Comprueba ASAP pagado y confirmado, programado en su ventana de 30 minutos y catering una sola vez. Repite refrescos y reconecta. Comprueba que autoimpresión e impresión manual no duplican el trabajo inicial. Contrasta cada estado **Submitted** con el papel y usa el diagnóstico para distinguir exclusiones de fallos.
+6. Comprueba que un reembolso total admite impresión manual con REFUNDED / REEMBOLSADO, sin PAID y sin impresión automática. Luego cierra sesión explícitamente, vuelve a abrir y comprueba que aparece el login y que se detienen alertas e impresión automática.
+
 
 ## Pendiente antes de publicar
 
