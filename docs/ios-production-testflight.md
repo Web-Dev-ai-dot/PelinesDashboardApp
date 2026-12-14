@@ -1,6 +1,6 @@
 # Pelines Admin · TestFlight interno
 
-El workflow prepara **1.0.2 (13)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 13 siga libre.
+El workflow prepara **1.0.3 (14)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 14 siga libre.
 
 En el proyecto existente de Codemagic, verifica el perfil App Store y el certificado Apple Distribution vigentes para el equipo `B4YBH74VKG`. Conserva el grupo `apple_upload` y su cuenta autorizada. Configura estas variables de aplicación en `pelines_production`.
 
@@ -26,5 +26,7 @@ El proyecto apunta a iOS 15. El paquete nativo de almacenamiento seguro fijado p
 
 
 ## Pendiente antes de publicar
+
+En el iPad del restaurante queda pendiente comprobar que el sonido se oye físicamente y que se mezcla con la música cuando la salida seleccionada es Bluetooth. Ejecuta **Probar sonido** y una orden de cada tipo primero por la salida integrada, luego con música en Bluetooth y otra vez al volver al primer plano. Registra la salida seleccionada y si se oyó cada aviso. Las pruebas de Dart verifican la recuperación cuando el canal nativo no responde.
 
 En un pedido con reembolso parcial cuyo estado sigue siendo paid, el ticket mantiene PAID / PAGADO y usa el total original como Amount Paid. Queda pendiente reflejar el importe devuelto y aclarar el estado del pago antes de la publicación pública.
