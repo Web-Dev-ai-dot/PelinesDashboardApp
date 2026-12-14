@@ -8,6 +8,9 @@ import 'package:pelines_admin_app/core/api/api_exception.dart';
 import 'package:pelines_admin_app/features/orders/data/orders_repository.dart';
 import 'package:pelines_admin_app/features/orders/models/order_models.dart';
 
+import 'package:pelines_admin_app/features/orders/models/orders_date_filter.dart';
+import 'package:pelines_admin_app/features/orders/providers/orders_providers.dart';
+
 import 'order_test_data.dart';
 
 void main() {
@@ -37,6 +40,68 @@ void main() {
       });
     },
   );
+
+  for (final (midnight, event, nextEvent) in [
+    ('2026-03-08T08:00:00Z', '2026-03-08T21:30:00Z', '2026-03-09T21:30:00Z'),
+    ('2026-03-09T07:00:00Z', '2026-03-09T21:30:00Z', '2026-03-10T21:30:00Z'),
+    ('2026-11-01T07:00:00Z', '2026-11-01T22:30:00Z', '2026-11-02T22:30:00Z'),
+    ('2026-11-02T08:00:00Z', '2026-11-02T22:30:00Z', '2026-11-03T22:30:00Z'),
+  ]) {
+    test(
+      'unfiltered Orders API projects catering around Pacific midnight $midnight',
+      () async {
+        Map<String, dynamic> catering(
+          String id, {
+          String? scheduled,
+          String status = 'confirmed',
+          String payment = 'paid',
+        }) => orderJson(id: id, status: status, payment: payment)
+          ..addAll({
+            'orderType': 'catering',
+            'scheduledFor': scheduled,
+            'createdAt': midnight,
+          });
+        final adapter = _Adapter(
+          statusCode: 200,
+          body: jsonEncode([
+            catering('event', scheduled: event)
+              ..['createdAt'] = '2026-01-01T00:00:00Z',
+            catering('future', scheduled: nextEvent),
+            catering('unscheduled'),
+            catering('completed', scheduled: event, status: 'delivered'),
+            catering('cancelled', scheduled: event, status: 'cancelled'),
+            catering('unpaid', scheduled: event, payment: 'unpaid'),
+          ]),
+        );
+        final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'))
+          ..httpClientAdapter = adapter;
+        addTearDown(dio.close);
+        final orders = await ApiOrdersRepository(ApiClient(dio: dio))
+            .getOrders(locationId: 'location-id');
+        expect(adapter.lastOptions?.queryParameters, {
+          'locationId': 'location-id',
+        });
+        expect(orders, hasLength(6));
+        final start = DateTime.parse(midnight);
+        List<String> ids(OrdersDateFilter filter, DateTime now) =>
+            filterActiveOrdersByDate(
+              orders,
+              filter,
+              now: now,
+            ).map((o) => o.id).toList();
+        final previous = start.subtract(const Duration(minutes: 1));
+        expect(ids(OrdersDateFilter.today, previous), isEmpty);
+        expect(ids(OrdersDateFilter.upcoming, previous), ['event', 'future']);
+        expect(ids(OrdersDateFilter.today, start), ['event']);
+        expect(ids(OrdersDateFilter.today, DateTime.parse(event)), ['event']);
+        expect(ids(OrdersDateFilter.upcoming, start), ['future']);
+        expect(
+          orders.singleWhere((o) => o.id == 'event').scheduledFor,
+          DateTime.parse(event),
+        );
+      },
+    );
+  }
 
   for (final OrderStatus status in <OrderStatus>[
     OrderStatus.delivered,

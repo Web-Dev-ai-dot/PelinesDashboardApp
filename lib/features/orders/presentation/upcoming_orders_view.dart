@@ -40,7 +40,9 @@ class _UpcomingOrdersViewState extends State<UpcomingOrdersView> {
 
   UpcomingFilters _initialFilters() {
     if (widget.initialDateFilter == OrdersDateFilter.tomorrow) {
-      final today = pacificDate(PelinesTime.now());
+      final today = pacificDate(
+        widget.orders.value?.boardAt ?? PelinesTime.now(),
+      );
       final tomorrow = DateTime.utc(today.year, today.month, today.day + 1);
       return UpcomingFilters(from: tomorrow, to: tomorrow);
     }
@@ -199,6 +201,7 @@ class _UpcomingOrdersViewState extends State<UpcomingOrdersView> {
                         state.fullLocationSnapshot ?? const [],
                         locationId: locationId,
                         dateFilter: OrdersDateFilter.upcoming,
+                        now: state.boardAt,
                       ).where(matches).toList()
                     : <OrderSummary>[];
                 return <Widget>[

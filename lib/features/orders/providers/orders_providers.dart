@@ -41,6 +41,10 @@ void invalidateOrderAfterRefund(WidgetRef ref, String orderId) {
   ref.invalidate(calendarOrdersProvider);
 }
 
+final ordersClockProvider = Provider<DateTime Function()>(
+  (ref) => DateTime.now,
+);
+
 final todayOrdersProvider =
     AsyncNotifierProvider<TodayOrdersController, TodayOrdersState>(
       TodayOrdersController.new,
@@ -655,12 +659,14 @@ class TodayOrdersState {
     this.fullLocationSnapshot,
     this.snapshotLocationId,
     this.refreshedAt,
+    this.boardAt,
   });
   final List<OrderSummary> orders;
   // Present only for a successful, complete location fetch; never a UI projection.
   final List<OrderSummary>? fullLocationSnapshot;
   final String? snapshotLocationId;
   final DateTime? refreshedAt;
+  final DateTime? boardAt;
   final bool isRefreshing;
   final String? refreshError;
 
@@ -669,12 +675,14 @@ class TodayOrdersState {
     bool? isRefreshing,
     String? refreshError,
     bool clearError = false,
+    DateTime? boardAt,
   }) {
     return TodayOrdersState(
       orders: orders ?? this.orders,
       fullLocationSnapshot: fullLocationSnapshot,
       snapshotLocationId: snapshotLocationId,
       refreshedAt: refreshedAt,
+      boardAt: boardAt ?? this.boardAt,
       isRefreshing: isRefreshing ?? this.isRefreshing,
       refreshError: clearError ? null : refreshError ?? this.refreshError,
     );
@@ -692,11 +700,12 @@ class TodayOrdersController extends AsyncNotifier<TodayOrdersState> {
     try {
       final requestRef = ref;
       final repository = requestRef.watch(ordersRepositoryProvider);
+      final now = requestRef.watch(ordersClockProvider);
       final location = await requestRef.watch(currentLocationProvider.future);
       if (!requestRef.mounted || location == null) {
         return const TodayOrdersState(orders: <OrderSummary>[]);
       }
-      return await _load(repository, location.id);
+      return await _load(repository, location.id, now);
     } finally {
       if (identical(_building, token)) _building = null;
     }
@@ -707,6 +716,7 @@ class TodayOrdersController extends AsyncNotifier<TodayOrdersState> {
     _requestInFlight = true;
     final requestRef = ref;
     final previous = state.value;
+    final now = requestRef.read(ordersClockProvider);
     OrdersRepository? repository;
     Future<Location?>? locationFuture;
     Location? location;
@@ -733,10 +743,10 @@ class TodayOrdersController extends AsyncNotifier<TodayOrdersState> {
 
       if (previous != null && previous.snapshotLocationId == location.id) {
         state = AsyncData(
-          previous.copyWith(isRefreshing: true, clearError: true),
+          _at(previous, now()).copyWith(isRefreshing: true, clearError: true),
         );
       }
-      final snapshot = await _load(source, location.id);
+      final snapshot = await _load(source, location.id, now);
       if (current()) state = AsyncData(snapshot);
     } on Object catch (error, stackTrace) {
       if (!current()) return;
@@ -745,7 +755,10 @@ class TodayOrdersController extends AsyncNotifier<TodayOrdersState> {
         state = AsyncError<TodayOrdersState>(error, stackTrace);
       } else {
         state = AsyncData(
-          previous.copyWith(isRefreshing: false, refreshError: _message(error)),
+          _at(
+            previous,
+            now(),
+          ).copyWith(isRefreshing: false, refreshError: _message(error)),
         );
       }
     } finally {
@@ -756,18 +769,29 @@ class TodayOrdersController extends AsyncNotifier<TodayOrdersState> {
   Future<TodayOrdersState> _load(
     OrdersRepository repository,
     String locationId,
+    DateTime Function() now,
   ) async {
     final all = await repository.getOrders(locationId: locationId);
     final snapshot = List<OrderSummary>.unmodifiable(
       all.where((order) => order.locationId == locationId),
     );
+    final fetchedAt = now().toUtc();
     return TodayOrdersState(
-      orders: filterTodayActiveOrders(snapshot),
+      orders: filterTodayActiveOrders(snapshot, now: fetchedAt),
       fullLocationSnapshot: snapshot,
       snapshotLocationId: locationId,
-      refreshedAt: DateTime.now().toUtc(),
+      refreshedAt: fetchedAt,
+      boardAt: fetchedAt,
     );
   }
+
+  TodayOrdersState _at(TodayOrdersState previous, DateTime now) =>
+      previous.copyWith(
+        orders: previous.fullLocationSnapshot == null
+            ? previous.orders
+            : filterTodayActiveOrders(previous.fullLocationSnapshot!, now: now),
+        boardAt: now,
+      );
 }
 
 class HistoricalOrdersState {
@@ -780,7 +804,7 @@ class HistoricalOrdersState {
   });
 
   final List<OrderSummary> orders;
-  // Calendar retains the original response for Upcoming's pickup projection.
+  // Calendar retains the original response for its location.
   // Historical status-specific queries leave these fields null.
   final List<OrderSummary>? fullLocationSnapshot;
   final String? snapshotLocationId;
@@ -982,22 +1006,21 @@ List<OrderSummary> filterTodayActiveOrders(
   List<OrderSummary> orders, {
   DateTime? now,
 }) {
-  const Set<OrderStatus> active = <OrderStatus>{
-    OrderStatus.pending,
-    OrderStatus.confirmed,
-    OrderStatus.preparing,
-    OrderStatus.ready,
-  };
-  final List<OrderSummary> result = orders
-      .where(
-        (OrderSummary order) =>
-            order.paymentStatus.isOperationallyPaid &&
-            active.contains(order.status) &&
-            PelinesTime.isToday(order.operationalAt, now: now),
-      )
-      .toList(growable: false);
-  result.sort(compareOperationalOrders);
-  return result;
+  return filterActiveOrdersByDate(orders, OrdersDateFilter.today, now: now);
+}
+
+List<OrderSummary> filterActiveOrdersByDate(
+  List<OrderSummary> orders,
+  OrdersDateFilter filter, {
+  DateTime? now,
+}) {
+  final scheduled = calendarRelevantOrders(orders).where(
+    // A catering without its event time cannot be assigned a delivery day.
+    (order) =>
+        order.orderType != OrderType.catering || order.scheduledFor != null,
+  );
+  return filterOrdersByDate(scheduled.toList(), filter, now: now)
+    ..sort(compareOperationalOrders);
 }
 
 /// A visual terminal column from the already fetched full location snapshot.

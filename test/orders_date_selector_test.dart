@@ -286,7 +286,7 @@ void main() {
   });
 
   testWidgets(
-    'Upcoming All initial, ordered filters, dates reuse Calendar, detail and refresh preserve state',
+    'Upcoming All initial, ordered filters, dates reuse the Orders snapshot, detail and refresh preserve state',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1024, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -343,7 +343,7 @@ void main() {
       expect(find.byType(ChoiceChip), findsNothing);
 
       expect(find.textContaining(RegExp(r'^confirmed-')), findsWidgets);
-      expect(repository.calls, 2);
+      expect(repository.calls, 1);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const Key('todo-tab-confirmed')));
       await tester.pumpAndSettle();
@@ -387,9 +387,9 @@ void main() {
       expect(find.text('waiting-tomorrow'), findsOneWidget);
       expect(
         container
-            .read(calendarOrdersProvider)
+            .read(todayOrdersProvider)
             .requireValue
-            .orders
+            .fullLocationSnapshot!
             .any((order) => order.id == 'waiting-later'),
         isTrue,
       );
@@ -408,7 +408,12 @@ void main() {
       expect(find.text('waiting-later'), findsOneWidget);
       expect(repository.calls, loadedCalls);
       await tester.pumpAndSettle();
-      final all = container.read(calendarOrdersProvider).requireValue.orders;
+      final snapshot = container.read(todayOrdersProvider).requireValue;
+      final all = filterActiveOrdersByDate(
+        snapshot.fullLocationSnapshot!,
+        OrdersDateFilter.upcoming,
+        now: snapshot.boardAt,
+      );
       expect(all.any((o) => o.id == 'completed' || o.id == 'unpaid'), isFalse);
       await upcomingTap(tester, 'upcoming-filters');
       await upcomingTap(tester, 'upcoming-date-range');

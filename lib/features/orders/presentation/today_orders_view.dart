@@ -33,43 +33,34 @@ class TodayOrdersView extends ConsumerStatefulWidget {
 }
 
 class TodayOrdersViewState extends ConsumerState<TodayOrdersView> {
-  Future<void> refresh() => !widget.webOrders
-      ? ref.read(todayOrdersProvider.notifier).refresh()
-      : ref.read(calendarOrdersProvider.notifier).refresh();
+  Future<void> refresh() => ref.read(todayOrdersProvider.notifier).refresh();
 
-  void _retry() {
-    if (!widget.webOrders) {
-      ref.invalidate(todayOrdersProvider);
-    } else {
-      ref.invalidate(calendarOrdersProvider);
-    }
-  }
+  void _retry() => ref.invalidate(todayOrdersProvider);
 
   @override
   Widget build(BuildContext context) {
     final today = ref.watch(todayOrdersProvider);
     final AsyncValue<TodayOrdersState> asyncOrders = !widget.webOrders
         ? today
-        : ref.watch(calendarOrdersProvider).whenData((state) {
-            final orders = filterOrdersByDate(
-              state.orders
-                  .where((o) => o.locationId == widget.location.id)
-                  .toList(),
-              OrdersDateFilter.upcoming,
-            )..sort(compareOperationalOrders);
+        : today.whenData((state) {
+            final snapshot = state.snapshotLocationId == widget.location.id
+                ? state.fullLocationSnapshot ?? const <OrderSummary>[]
+                : const <OrderSummary>[];
             return TodayOrdersState(
-              orders: orders,
-              fullLocationSnapshot:
-                  state.snapshotLocationId == widget.location.id
-                  ? state.fullLocationSnapshot
-                  : null,
+              orders: filterActiveOrdersByDate(
+                snapshot,
+                OrdersDateFilter.upcoming,
+                now: state.boardAt,
+              ),
+              fullLocationSnapshot: snapshot,
               snapshotLocationId: widget.location.id,
+              boardAt: state.boardAt,
               isRefreshing: state.isRefreshing,
               refreshError: state.refreshError,
             );
           });
-    // Refresh Upcoming after the shared mutation's canonical reconciliation.
-    // Never switch filters or navigate on Accept.
+    // The mutation already refreshes the shared board snapshot. Expire the
+    // separate Calendar cache without starting a second Upcoming request.
     for (final order in asyncOrders.value?.orders ?? <OrderSummary>[]) {
       if (!widget.webOrders || order.locationId != widget.location.id) {
         continue;
@@ -80,7 +71,7 @@ class TodayOrdersViewState extends ConsumerState<TodayOrdersView> {
             previous?.phase != next.phase &&
             (next.phase == OrderMutationPhase.success ||
                 next.phase == OrderMutationPhase.error)) {
-          ref.read(calendarOrdersProvider.notifier).refresh();
+          ref.invalidate(calendarOrdersProvider);
         }
       });
     }
@@ -125,12 +116,17 @@ class TodayOrdersViewState extends ConsumerState<TodayOrdersView> {
                       ),
                     Expanded(
                       child: TodoStatusBoard(
-                        orders: state.orders,
+                        orders: state.orders
+                            .where(
+                              (order) => order.locationId == widget.location.id,
+                            )
+                            .toList(),
                         pickedUpOrders:
                             state.snapshotLocationId == widget.location.id
                             ? filterTodayPickedUpOrders(
                                 state.fullLocationSnapshot ?? const [],
                                 locationId: widget.location.id,
+                                now: state.boardAt,
                               )
                             : const [],
                         showChannel: true,

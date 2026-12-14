@@ -357,6 +357,24 @@ void main() {
     );
 
     test(
+      'an existing catering does not auto-print again at Pacific midnight',
+      () async {
+        now = DateTime.parse('2026-09-05T06:59:00Z');
+        orders.records['order'] = record(
+          type: 'catering',
+          scheduled: DateTime.parse('2026-09-05T21:00:00Z'),
+        );
+        await scan();
+        expect(runtime.adapter.printCalls, 1);
+        final initial = (await runtime.jobs.list()).single;
+        now = DateTime.parse('2026-09-05T07:00:00Z');
+        await scan();
+        expect(runtime.adapter.printCalls, 1);
+        expect((await runtime.jobs.list()).single.id, initial.id);
+      },
+    );
+
+    test(
       'manual and automatic requests share one initial row and send',
       () async {
         now = now.add(const Duration(hours: 2));

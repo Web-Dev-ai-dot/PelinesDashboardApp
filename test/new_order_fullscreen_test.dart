@@ -23,6 +23,7 @@ import 'package:pelines_admin_app/features/orders/data/order_alert_sound.dart';
 import 'package:pelines_admin_app/features/orders/data/order_alert_store.dart';
 import 'package:pelines_admin_app/features/orders/data/orders_repository.dart';
 import 'package:pelines_admin_app/features/orders/models/order_models.dart';
+import 'package:pelines_admin_app/features/orders/presentation/order_preview_card.dart';
 import 'package:pelines_admin_app/features/orders/presentation/order_alert_shell.dart';
 import 'package:pelines_admin_app/features/orders/presentation/order_detail_screen.dart';
 import 'package:pelines_admin_app/features/orders/providers/order_alerts_controller.dart';
@@ -304,8 +305,13 @@ Future<_Harness> _pump(
   bool realToday = false,
   bool preloaded = false,
   TargetPlatform? platform,
+  DateTime Function()? ordersNow,
+  List<OrderDetail> initialOrders = const [],
 }) async {
   final repo = _Repo();
+  for (final order in initialOrders) {
+    repo.orders[order.id] = order;
+  }
   final container = ProviderContainer(
     overrides: [
       ordersRepositoryProvider.overrideWithValue(repo),
@@ -323,6 +329,7 @@ Future<_Harness> _pump(
         return feedback;
       }),
       if (!realToday) todayOrdersProvider.overrideWith(() => _Today(repo)),
+      if (ordersNow != null) ordersClockProvider.overrideWithValue(ordersNow),
     ],
   );
   if (preloaded) {
@@ -2043,6 +2050,140 @@ void main() {
       expect(today.refreshCalls, initial + 2);
     },
   );
+
+  for (final resume in [false, true]) {
+    testWidgets(
+      'Pacific catering midnight uses one ${resume ? 'resume' : 'poll'} refresh',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 1400));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final upcoming = ValueNotifier(true);
+        addTearDown(upcoming.dispose);
+        var now = DateTime.parse('2026-03-09T06:59:00Z');
+        final h = await _pump(
+          tester,
+          realToday: true,
+          ordersNow: () => now,
+          initialOrders: [
+            _detail(
+              'EVENT-TODAY',
+              type: 'catering',
+              scheduled: DateTime.parse('2026-03-09T21:30:00Z'),
+              createdAt: DateTime.utc(2026, 3, 1),
+            ),
+            _detail(
+              'REGULAR-TODAY',
+              scheduled: DateTime.parse('2026-03-09T23:00:00Z'),
+              createdAt: DateTime.utc(2026, 3, 1),
+            ),
+            _detail(
+              'EVENT-TOMORROW',
+              type: 'catering',
+              scheduled: DateTime.parse('2026-03-10T21:30:00Z'),
+            ),
+            _detail(
+              'OTHER-LOCATION',
+              type: 'catering',
+              locationId: 'other',
+              scheduled: DateTime.parse('2026-03-09T21:30:00Z'),
+            ),
+          ],
+          child: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: upcoming,
+              builder: (context, value, child) => TodayOrdersView(
+                location: _location,
+                onChangeLocation: () {},
+                webOrders: value,
+              ),
+            ),
+          ),
+        );
+        expect(find.text('EVENT-TODAY'), findsOneWidget);
+        final initialCalls = h.repo.listCalls;
+        expect(initialCalls, 1);
+        upcoming.value = false;
+        await tester.pumpAndSettle();
+        expect(find.text('EVENT-TODAY'), findsNothing);
+        upcoming.value = true;
+        await tester.pumpAndSettle();
+        if (resume) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+        }
+        now = DateTime.parse('2026-03-09T07:00:00Z');
+        if (resume) {
+          await tester.pump(const Duration(seconds: 30));
+          expect(h.repo.listCalls, initialCalls);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        } else {
+          await tester.pump(const Duration(seconds: 15));
+        }
+        await tester.pumpAndSettle();
+        expect(h.repo.listCalls, initialCalls + 1);
+        expect(find.text('EVENT-TODAY'), findsNothing);
+        expect(find.text('EVENT-TOMORROW'), findsOneWidget);
+        upcoming.value = false;
+        await tester.pumpAndSettle();
+        final waiting = find.byKey(const Key('todo-column-pending'));
+        final cateringCard = find.descendant(
+          of: waiting,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is OrderPreviewCard && widget.order.id == 'EVENT-TODAY',
+          ),
+        );
+        final regularCard = find.descendant(
+          of: waiting,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is OrderPreviewCard &&
+                widget.order.id == 'REGULAR-TODAY',
+          ),
+        );
+        expect(cateringCard, findsOneWidget);
+        expect(regularCard, findsOneWidget);
+        expect(
+          tester.getTopLeft(cateringCard).dy,
+          lessThan(tester.getTopLeft(regularCard).dy),
+        );
+        expect(
+          find.descendant(of: cateringCard, matching: find.text('CATERING')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: regularCard, matching: find.text('CATERING')),
+          findsNothing,
+        );
+        expect(find.text('Catering'), findsNothing);
+        expect(
+          find.descendant(of: cateringCard, matching: find.text('2:30 PM')),
+          findsOneWidget,
+        );
+        expect(find.text('EVENT-TOMORROW'), findsNothing);
+        expect(find.text('OTHER-LOCATION'), findsNothing);
+        expect(h.repo.listCalls, initialCalls + 1);
+        expect(h.unseen, isEmpty);
+        expect(h.sound.plays, 0);
+        expect(h.repo.patches, 0);
+      },
+    );
+  }
 
   testWidgets('hidden Detail refresh does not auto-ack the fullscreen', (
     tester,
