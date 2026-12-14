@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pelines_admin_app/features/orders/data/order_alert_sound.dart';
@@ -48,6 +50,29 @@ void main() {
         expect(result.status, expected);
         expect(result.reason, reason);
       }
+    },
+  );
+
+  testWidgets(
+    'an unanswered play reports a timeout and later alerts can play',
+    (tester) async {
+      final missingReply = Completer<Map<String, String>>();
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        if (++calls == 1) return missingReply.future;
+        return {'status': 'started'};
+      });
+      final sound = AssetOrderAlertSound();
+      final first = sound.play(test: true);
+      await tester.pump(const Duration(seconds: 5));
+      final result = await first;
+      expect(result.status, OrderSoundStatus.failed);
+      expect(result.reason, 'timeout');
+      expect(result.retryable, isFalse);
+      expect(await sound.play(), OrderSoundResult.started);
+      expect(calls, 2);
+      missingReply.complete({'status': 'started'});
+      await tester.pump();
     },
   );
 

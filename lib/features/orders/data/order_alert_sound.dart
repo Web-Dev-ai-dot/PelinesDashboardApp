@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 enum OrderSoundStatus { started, skipped, failed }
@@ -39,13 +41,17 @@ class AssetOrderAlertSound implements OrderAlertSound {
     'com.pelines.admin/order_alert_sound',
   );
 
+  static const _replyTimeout = Duration(seconds: 5);
+
   @override
   Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) async {
     try {
-      final result = await _channel.invokeMapMethod<String, Object?>('play', {
-        'soundCount': soundCount,
-        if (test) 'test': true,
-      });
+      final result = await _channel
+          .invokeMapMethod<String, Object?>('play', {
+            'soundCount': soundCount,
+            if (test) 'test': true,
+          })
+          .timeout(_replyTimeout);
       final reason = result?['reason'];
       return switch ((result?['status'], reason)) {
         ('started', _) => OrderSoundResult.started,
@@ -61,6 +67,10 @@ class AssetOrderAlertSound implements OrderAlertSound {
         ),
         _ => OrderSoundResult.unavailable,
       };
+    } on TimeoutException {
+      // An unanswered request may have started natively. Report the failure
+      // without retrying this cue or leaving later alerts blocked.
+      return const OrderSoundResult(OrderSoundStatus.failed, 'timeout');
     } on Object {
       // Platform exceptions and malformed replies become a safe UI outcome.
       return OrderSoundResult.unavailable;
