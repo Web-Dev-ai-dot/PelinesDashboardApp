@@ -286,9 +286,43 @@ void main() {
           List.generate(10, (_) => service.queueInitialPrint(order)),
         );
         expect(jobs.map((j) => j.id).toSet(), hasLength(1));
-        final reprint = await service.queueReprint(order);
+        await queue.idle;
+        final queued = (await store.get(jobs.first.id))!;
+        Future<PrintJob> copy(PrintJob previous) => service.queueReprint(
+          order,
+          previous: previous,
+          isCurrent: () => true,
+        );
+        await expectLater(copy(queued), throwsA(isA<PrintRequestException>()));
+        final sending = queued.transition(PrintJobStatus.sending);
+        await store.update(sending, expected: PrintJobStatus.queued);
+        await expectLater(copy(sending), throwsA(isA<PrintRequestException>()));
+        final failed = sending.transition(PrintJobStatus.failedBeforeSend);
+        await store.update(failed, expected: PrintJobStatus.sending);
+        await expectLater(copy(failed), throwsA(isA<PrintRequestException>()));
+        await queue.retry(failed.id);
+        await queue.idle;
+        await adapter.connect();
+        queue.kick();
+        await queue.idle;
+        final submitted = (await store.get(failed.id))!;
+        expect(submitted.status, PrintJobStatus.submitted);
+        expect(adapter.printCalls, 1);
+        final copies = await Future.wait([
+          for (var i = 0; i < 5; i++)
+            copy(submitted)
+                .then<Object>((job) => job, onError: (Object error) => error),
+        ]);
+        final reprint = copies.whereType<PrintJob>().single;
+        expect(copies.whereType<PrintRequestException>(), hasLength(4));
         expect(reprint.id, isNot(jobs.first.id));
         expect(reprint.originalJobId, jobs.first.id);
+        await queue.idle;
+        expect(adapter.printCalls, 2);
+        expect(
+          (await store.get(submitted.id))!.status,
+          PrintJobStatus.submitted,
+        );
         await settings.save(
           const PrinterSettings(locationId: 'other', enabled: true),
         );

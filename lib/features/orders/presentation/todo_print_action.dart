@@ -3,15 +3,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/l10n/admin_localizations.dart';
 import '../../locations/providers/locations_providers.dart';
+import '../../printing/application/print_eligibility.dart';
+import '../../printing/application/print_order_service.dart';
 import '../../printing/models/print_job.dart';
 import '../../printing/providers/printing_providers.dart';
 import '../models/order_models.dart';
 import '../providers/orders_providers.dart';
 
-/// Initial printing is idempotent in the existing durable queue. Never silently
-/// reprint an uncertain/submitted ticket; recovery stays in Printer Settings.
+/// The order detail can request a confirmed copy. List cards only request the
+/// idempotent initial job.
 class TodoPrintAction extends ConsumerStatefulWidget {
-  const TodoPrintAction({required this.order, super.key});
+  const TodoPrintAction({
+    required this.order,
+    this.allowReprint = false,
+    super.key,
+  });
+  final bool allowReprint;
   final OrderSummary order;
 
   @override
@@ -23,7 +30,7 @@ class _TodoPrintActionState extends ConsumerState<TodoPrintAction> {
   PrintJob? _job;
   String? _error;
 
-  Future<void> _print() async {
+  Future<void> _print(PrintJob? previous) async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -31,16 +38,61 @@ class _TodoPrintActionState extends ConsumerState<TodoPrintAction> {
     });
     try {
       final runtime = await ref.read(printingRuntimeProvider.future);
+      if (!mounted) return;
+      final summary = widget.order;
+      final scope = widget.allowReprint
+          ? runtime.manualPrintScope(summary.locationId)
+          : null;
+      bool isCurrent() =>
+          mounted &&
+          widget.order.id == summary.id &&
+          ref.read(currentLocationProvider).value?.id == summary.locationId &&
+          !ref.read(orderMutationProvider(summary.id)).isBusy &&
+          (!widget.allowReprint ||
+              (scope != null &&
+                  scope == runtime.manualPrintScope(summary.locationId)));
+      if (!isCurrent() ||
+          (previous != null && previous.accountId != scope?.accountId)) {
+        throw const PrintRequestException(
+          'Printing account or location changed.',
+        );
+      }
+      final copy = previous?.status.allowsExplicitCopy == true;
+      if (copy && !await _confirmCopy(previous!)) return;
+      if (!isCurrent()) return;
       final order = await ref
           .read(ordersRepositoryProvider)
-          .getOrderById(widget.order.id);
-      if (!mounted) return;
-      if (ref.read(currentLocationProvider).value?.id != order.locationId) {
+          .getOrderById(summary.id);
+      if (!isCurrent() ||
+          order.id != summary.id ||
+          order.locationId != summary.locationId) {
         return;
       }
-      if (ref.read(orderMutationProvider(order.id)).isBusy) return;
-      final job = await runtime.service.queueInitialPrint(order);
-      if (mounted) setState(() => _job = job);
+      if (previous?.status == PrintJobStatus.failedBeforeSend) {
+        final config = await runtime.settings.read(order.locationId);
+        final eligible = previous!.purpose == PrintPurpose.initial
+            ? PrintEligibility.initial(order, config)
+            : PrintEligibility.reprint(order, config);
+        if (!eligible ||
+            !config.isValid ||
+            config.printerId != previous.printerId) {
+          throw const PrintRequestException(
+            'Selected printer is not available.',
+          );
+        }
+        await runtime.queue.retry(previous.id, isCurrent: isCurrent);
+        return;
+      }
+      final job = copy
+          ? await runtime.service.queueReprint(
+              order,
+              previous: previous!,
+              isCurrent: isCurrent,
+            )
+          : await runtime.service.queueInitialPrint(order);
+      if (isCurrent() && (scope == null || job.accountId == scope.accountId)) {
+        setState(() => _job = job);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -48,13 +100,61 @@ class _TodoPrintActionState extends ConsumerState<TodoPrintAction> {
     }
   }
 
+  Future<bool> _confirmCopy(PrintJob job) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(tr(context, 'Reprint ticket')),
+            content: Text(
+              tr(
+                context,
+                job.status == PrintJobStatus.unknown
+                    ? 'The previous ticket may have printed. Check the paper before sending another copy.'
+                    : 'Send another copy of this ticket to the printer?',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: Text(tr(context, 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: Text(tr(context, 'Reprint ticket')),
+              ),
+            ],
+          ),
+        ) ==
+        true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final mutation = ref.watch(orderMutationProvider(widget.order.id));
-    final jobs = _job == null
-        ? null
-        : ref.watch(printJobsProvider(widget.order.locationId));
-    final job = jobs?.value?.where((j) => j.id == _job!.id).firstOrNull ?? _job;
+    final jobs = widget.allowReprint || _job != null
+        ? ref.watch(printJobsProvider(widget.order.locationId))
+        : null;
+    PrintJob? job;
+    if (widget.allowReprint) {
+      final runtime = ref.watch(printingRuntimeProvider).asData?.value;
+      final scope = runtime?.manualPrintScope(
+        widget.order.locationId,
+        requireActive: false,
+      );
+      bool matches(PrintJob entry) =>
+          scope != null &&
+          entry.accountId == scope.accountId &&
+          entry.orderId == widget.order.id &&
+          entry.locationId == widget.order.locationId &&
+          entry.purpose != PrintPurpose.test;
+      job = jobs?.value?.where(matches).lastOrNull;
+      final requested = _job;
+      if (job == null && requested != null && matches(requested)) {
+        job = requested;
+      }
+    } else {
+      job = jobs?.value?.where((j) => j.id == _job?.id).firstOrNull ?? _job;
+    }
     final eligible =
         widget.order.paymentStatus.isOperationallyPaid &&
         {
@@ -62,17 +162,31 @@ class _TodoPrintActionState extends ConsumerState<TodoPrintAction> {
           OrderStatus.preparing,
           OrderStatus.ready,
         }.contains(widget.order.status);
+    final copy = widget.allowReprint && job?.status.allowsExplicitCopy == true;
+    final retry =
+        widget.allowReprint && job?.status == PrintJobStatus.failedBeforeSend;
+    final label = _busy
+        ? 'Sending'
+        : copy
+        ? 'Reprint ticket'
+        : retry
+        ? 'Retry'
+        : 'Print ticket';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         OutlinedButton.icon(
           key: Key('todo-print-${widget.order.id}'),
           style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-          onPressed: _busy || mutation.isBusy || !eligible || job != null
+          onPressed:
+              _busy ||
+                  mutation.isBusy ||
+                  !eligible ||
+                  (job != null && !copy && !retry)
               ? null
-              : _print,
+              : () => _print(job),
           icon: const Icon(Icons.print_outlined),
-          label: Text(tr(context, _busy ? 'Sending' : 'Print ticket')),
+          label: Text(tr(context, label)),
         ),
         if (_error != null)
           Text(

@@ -335,6 +335,7 @@ class _DetailBody extends ConsumerWidget {
                   ),
                   child: TodoPrintAction(
                     key: ValueKey('detail-print-${order.id}'),
+                    allowReprint: true,
                     order: _summary(order),
                   ),
                 ),

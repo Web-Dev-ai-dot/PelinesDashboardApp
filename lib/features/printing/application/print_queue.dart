@@ -99,12 +99,13 @@ class PrintQueue {
     }
   }
 
-  Future<void> retry(String id) async {
+  Future<void> retry(String id, {bool Function()? isCurrent}) async {
     await initialize();
     final job = await store.get(id);
     if (job == null || job.status != PrintJobStatus.failedBeforeSend) {
       throw StateError('Only a failure before send can be retried.');
     }
+    if (isCurrent?.call() == false) return;
     await store.update(
       job.transition(PrintJobStatus.queued),
       expected: PrintJobStatus.failedBeforeSend,

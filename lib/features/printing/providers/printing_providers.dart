@@ -77,6 +77,17 @@ class PrintingRuntime {
   bool ownsActivation(PrinterSettings config) =>
       config.autoPrintAccount != null && config.autoPrintAccount == _account;
 
+  ({String? accountId, int generation})? manualPrintScope(
+    String location, {
+    bool requireActive = true,
+  }) =>
+      !sessionScoped ||
+          (_location == location &&
+              _account != null &&
+              (!requireActive || (active && !_configuring)))
+      ? (accountId: _account, generation: _generation)
+      : null;
+
   Object? _dispatchScope(PrintJob job) =>
       active &&
           !_configuring &&

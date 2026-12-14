@@ -1222,6 +1222,15 @@ const spanishCatalog = <String, String>{
   "Verifying product...": "Verificando producto...",
   "Waiting": "En espera",
   "Waiting Approval": "Esperando aprobación",
+  "Printing account or location changed.":
+      "Cambió la cuenta o la sucursal de impresión.",
+  "Reprint ticket": "Reimprimir ticket",
+  "Send another copy of this ticket to the printer?":
+      "¿Enviar otra copia de este ticket a la impresora?",
+  "The previous ticket may have printed. Check the paper before sending another copy.":
+      "El ticket anterior pudo haberse impreso. Revisa el papel antes de enviar otra copia.",
+  "The print job changed. Review its current status before trying again.":
+      "El trabajo de impresión cambió. Revisa su estado antes de volver a intentar.",
   "Print ticket": "Imprimir ticket",
   "Review print jobs in Printer Settings.": "Revisa los trabajos en Configuración de impresora.",
   "Wednesday": "Miércoles",

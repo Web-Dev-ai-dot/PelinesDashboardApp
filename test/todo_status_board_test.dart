@@ -51,8 +51,24 @@ class _PrintService implements PrintOrderService {
   final PrintJobStatus result;
   bool unavailable = false;
   int calls = 0;
+  int reprints = 0;
   OrderDetail? received;
-  PrintJob? job;
+  final history = <PrintJob>[];
+  final _changes = StreamController<List<PrintJob>>.broadcast();
+
+  Stream<List<PrintJob>> watchJobs() async* {
+    yield List.of(history);
+    yield* _changes.stream;
+  }
+
+  Future<void> dispose() => _changes.close();
+
+  PrintJob _record(PrintJob job) {
+    history.add(job);
+    _changes.add(List.of(history));
+    return job;
+  }
+
   @override
   Future<PrintJob> queueInitialPrint(OrderDetail order) async {
     calls++;
@@ -60,16 +76,43 @@ class _PrintService implements PrintOrderService {
     if (unavailable) {
       throw const PrintRequestException('Selected printer is not available.');
     }
-    return job = PrintJob(
-      id: 'job',
-      orderId: order.id,
-      locationId: order.locationId,
-      purpose: PrintPurpose.initial,
-      status: result,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-      printerId: result == PrintJobStatus.confirmed ? 'fake' : 'printer',
-      ticket: const TicketBuilder().build(order),
+    return _record(
+      PrintJob(
+        id: 'job',
+        orderId: order.id,
+        locationId: order.locationId,
+        purpose: PrintPurpose.initial,
+        status: result,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        printerId: result == PrintJobStatus.confirmed ? 'fake' : 'printer',
+        ticket: const TicketBuilder().build(order),
+      ),
+    );
+  }
+
+  @override
+  Future<PrintJob> queueReprint(
+    OrderDetail order, {
+    required PrintJob previous,
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    expect(previous.id, history.last.id);
+    reprints++;
+    return _record(
+      PrintJob(
+        id: 'copy-$reprints',
+        orderId: order.id,
+        locationId: order.locationId,
+        purpose: PrintPurpose.reprint,
+        originalJobId: previous.originalJobId ?? previous.id,
+        status: result,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        printerId: 'printer',
+        ticket: const TicketBuilder().build(order),
+      ),
     );
   }
 
@@ -81,6 +124,11 @@ class _Printing implements PrintingRuntime {
   _Printing(this.service);
   @override
   final _PrintService service;
+  @override
+  ({String? accountId, int generation}) manualPrintScope(
+    String location, {
+    bool requireActive = true,
+  }) => (accountId: null, generation: 0);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -157,6 +205,7 @@ Future<void> _mount(
   _PrintService? printer,
   bool upcoming = false,
 }) async {
+  if (printer != null) addTearDown(printer.dispose);
   await tester.binding.setSurfaceSize(Size(width, 1000));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -168,9 +217,8 @@ Future<void> _mount(
           printingRuntimeProvider.overrideWith(
             (ref) async => _Printing(printer),
           ),
-          printJobsProvider(location.id).overrideWith(
-            (ref) => Stream.value([if (printer.job != null) printer.job!]),
-          ),
+          printJobsProvider(location.id)
+              .overrideWith((ref) => printer.watchJobs()),
         ],
       ],
       child: MaterialApp.router(
@@ -359,41 +407,114 @@ void main() {
       );
     }
   }
+  testWidgets('detail requires a new confirmation for each intentional copy', (
+    tester,
+  ) async {
+    final repo = _Repository(today: true);
+    final printer = _PrintService(PrintJobStatus.submitted);
+    await _mount(
+      tester,
+      repo,
+      printer: printer,
+      child: const OrderDetailScreen(orderId: 'confirmed'),
+    );
+    final print = find.byKey(const Key('todo-print-confirmed'));
+    await tester.ensureVisible(print);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('detail-header-card')),
+        matching: print,
+      ),
+      findsNothing,
+    );
+    expect(print, findsOneWidget);
+    await tester.tap(print);
+    await tester.pumpAndSettle();
+    expect(printer.calls, 1);
+    expect(printer.received!.id, 'confirmed');
+    expect(find.text('Submitted (not physical confirmation)'), findsOneWidget);
+    expect(find.text('Reprint ticket'), findsOneWidget);
+    await tester.tap(print);
+    await tester.tap(print);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(printer.reprints, 0);
+    await tester.tap(find.widgetWithText(FilledButton, 'Reprint ticket'));
+    await tester.pumpAndSettle();
+    expect(printer.reprints, 1);
+    expect(printer.history, hasLength(2));
+    expect(find.text('Reprint ticket'), findsOneWidget);
+    await tester.tap(print);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(printer.history, hasLength(2));
+    await tester.tap(find.widgetWithText(FilledButton, 'Reprint ticket'));
+    await tester.pumpAndSettle();
+    expect(printer.reprints, 2);
+    expect(printer.history.map((job) => job.id), ['job', 'copy-1', 'copy-2']);
+    expect(printer.calls, 1);
+    expect(repo.patches, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
-    'relocated detail Print uses existing queue without duplicate sends',
+    'detail detects an existing uncertain send and asks staff to check the paper',
     (tester) async {
       final repo = _Repository(today: true);
-      final printer = _PrintService(PrintJobStatus.submitted);
+      final printer = _PrintService(PrintJobStatus.unknown);
+      await printer.queueInitialPrint(await repo.getOrderById('preparing'));
       await _mount(
         tester,
         repo,
         printer: printer,
-        child: const OrderDetailScreen(orderId: 'confirmed'),
+        child: const OrderDetailScreen(orderId: 'preparing'),
       );
-      final print = find.byKey(const Key('todo-print-confirmed'));
+      final print = find.byKey(const Key('todo-print-preparing'));
       await tester.ensureVisible(print);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('detail-header-card')),
-          matching: print,
-        ),
-        findsNothing,
-      );
-      expect(print, findsOneWidget);
       await tester.tap(print);
       await tester.pumpAndSettle();
-      expect(printer.calls, 1);
-      expect(printer.received!.id, 'confirmed');
       expect(
-        find.text('Submitted (not physical confirmation)'),
+        find.text(
+          'The previous ticket may have printed. Check the paper before sending another copy.',
+        ),
         findsOneWidget,
       );
-      expect(tester.widget<OutlinedButton>(print).onPressed, isNull);
-      expect(repo.patches, 0);
-      expect(tester.takeException(), isNull);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(printer.reprints, 0);
+
+      await tester.tap(print);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Reprint ticket'));
+      await tester.pumpAndSettle();
+      expect(printer.reprints, 1);
+      expect(printer.calls, 1);
     },
   );
+
+  for (final status in [PrintJobStatus.queued, PrintJobStatus.sending]) {
+    testWidgets('detail shows $status without offering an additional copy', (
+      tester,
+    ) async {
+      final repo = _Repository(today: true);
+      final printer = _PrintService(status);
+      await printer.queueInitialPrint(await repo.getOrderById('preparing'));
+      await _mount(
+        tester,
+        repo,
+        printer: printer,
+        child: const OrderDetailScreen(orderId: 'preparing'),
+      );
+      final print = find.byKey(const Key('todo-print-preparing'));
+      expect(tester.widget<OutlinedButton>(print).onPressed, isNull);
+      expect(
+        find.text(status == PrintJobStatus.queued ? 'Queued' : 'Sending'),
+        findsOneWidget,
+      );
+      expect(find.text('Reprint ticket'), findsNothing);
+    });
+  }
 
   testWidgets('Print unavailable reports error without claiming success', (
     tester,

@@ -8,6 +8,7 @@ import 'package:pelines_admin_app/features/orders/data/orders_repository.dart';
 import 'package:pelines_admin_app/features/orders/models/order_models.dart';
 import 'package:pelines_admin_app/features/printing/application/auto_print_policy.dart';
 import 'package:pelines_admin_app/features/printing/application/esc_pos_ticket_renderer.dart';
+import 'package:pelines_admin_app/features/printing/application/print_order_service.dart';
 import 'package:pelines_admin_app/features/printing/data/fake_printer_adapter.dart';
 import 'package:pelines_admin_app/features/printing/data/printing_database.dart';
 import 'package:pelines_admin_app/features/printing/models/print_job.dart';
@@ -372,6 +373,131 @@ void main() {
         expect(runtime.adapter.printCalls, 1);
       },
     );
+
+    test('a submitted automatic job deduplicates initial print but allows a fresh copy', () async {
+      now = now.add(const Duration(hours: 2));
+      orders.records['order'] = record();
+      await scan();
+      final initial = (await runtime.jobs.list()).single;
+      expect(initial.automatic, isTrue);
+      expect(initial.status, PrintJobStatus.submitted);
+
+      orders.records['order'] = record(status: 'preparing');
+      final preparing = await orders.getOrderById('order');
+      final repeated = await runtime.service.queueInitialPrint(preparing);
+      await runtime.queue.idle;
+      expect(repeated.id, initial.id);
+      expect(runtime.adapter.printCalls, 1);
+
+      final scope = runtime.manualPrintScope(location);
+      final copy = await runtime.service.queueReprint(
+        preparing,
+        previous: initial,
+        isCurrent: () => runtime.manualPrintScope(location) == scope,
+      );
+      await runtime.queue.idle;
+      expect(copy.originalJobId, initial.id);
+      expect(copy.id, isNot(initial.id));
+      expect(runtime.adapter.printCalls, 2);
+      final submitted = (await runtime.jobs.get(copy.id))!;
+      expect(submitted.status, PrintJobStatus.submitted);
+      expect(submitted.automatic, isFalse);
+      expect((await runtime.jobs.get(initial.id))!.toJson(), initial.toJson());
+
+      await expectLater(
+        runtime.service.queueReprint(
+          preparing,
+          previous: initial,
+          isCurrent: () => runtime.manualPrintScope(location) == scope,
+        ),
+        throwsA(isA<PrintRequestException>()),
+      );
+      expect(await runtime.jobs.list(), hasLength(2));
+      expect(runtime.adapter.printCalls, 2);
+
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      orders.beforeDetail = () {
+        if (!entered.isCompleted) entered.complete();
+        return release.future;
+      };
+      final next = await runtime.service.queueReprint(
+        preparing,
+        previous: submitted,
+        isCurrent: () => runtime.manualPrintScope(location) == scope,
+      );
+      await entered.future;
+      orders.records['order'] = record(status: 'preparing', payment: 'refunded')
+        ..['orderNumber'] = 'FRESH-ORDER';
+      release.complete();
+      await runtime.queue.idle;
+      final refunded = (await runtime.jobs.get(next.id))!;
+      expect(refunded.status, PrintJobStatus.submitted);
+      expect(refunded.originalJobId, initial.id);
+      expect(await runtime.jobs.list(), hasLength(3));
+      expect(refunded.ticket.orderNumber, 'FRESH-ORDER');
+      expect(refunded.ticket.payment, PaymentStatus.refunded);
+      final runs = <ThermalTextRun>[];
+      const EscPosTicketRenderer().render(refunded.ticket, onText: runs.add);
+      final paper = runs.map((run) => run.text).join(' ');
+      expect(paper, contains('REFUNDED'));
+      expect(paper, contains('REEMBOLSADO'));
+      expect(paper, isNot(contains('PAID')));
+      expect(runtime.adapter.printCalls, 3);
+    });
+
+    for (final (nextAccount, nextLocation) in [
+      ('other-account', location),
+      (owner, 'other-location'),
+    ]) {
+      test(
+        'unknown copy never dispatches after changing to $nextAccount/$nextLocation',
+        () async {
+          now = now.add(const Duration(hours: 2));
+          orders.records['order'] = record();
+          runtime.adapter.outcome = PrintOutcome.unknown;
+          await scan();
+          final initial = (await runtime.jobs.list()).single;
+          expect(initial.status, PrintJobStatus.unknown);
+          await scan();
+          expect(runtime.adapter.printCalls, 1);
+
+          orders.records['order'] = record(status: 'preparing');
+          final preparing = await orders.getOrderById('order');
+          final scope = runtime.manualPrintScope(location);
+          final entered = Completer<void>();
+          final release = Completer<void>();
+          orders.beforeDetail = () {
+            if (!entered.isCompleted) entered.complete();
+            return release.future;
+          };
+          final copy = await runtime.service.queueReprint(
+            preparing,
+            previous: initial,
+            isCurrent: () => runtime.manualPrintScope(location) == scope,
+          );
+          await entered.future;
+          final switching = runtime.updateScope(
+            nextAccount,
+            nextLocation,
+            orders,
+            foreground: true,
+          );
+          release.complete();
+          await switching;
+          await runtime.queue.idle;
+          expect(runtime.adapter.printCalls, 1);
+          expect(
+            (await runtime.jobs.get(copy.id))!.status,
+            PrintJobStatus.queued,
+          );
+          expect(
+            (await runtime.jobs.get(initial.id))!.status,
+            PrintJobStatus.unknown,
+          );
+        },
+      );
+    }
 
     for (final status in ['cancelled', 'delivered', 'rescheduled']) {
       test('fresh canonical validation before send handles $status', () async {

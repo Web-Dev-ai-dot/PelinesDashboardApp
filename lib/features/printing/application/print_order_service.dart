@@ -68,21 +68,36 @@ class PrintOrderService {
     );
   }
 
-  Future<PrintJob> queueReprint(OrderDetail order) async {
+  Future<PrintJob> queueReprint(
+    OrderDetail order, {
+    required PrintJob previous,
+    required bool Function() isCurrent,
+  }) async {
     final owner = account?.call();
     final config = await settings.read(order.locationId);
-    if (!PrintEligibility.reprint(order, config)) {
+    if (!PrintEligibility.reprint(order, config) ||
+        previous.accountId != owner ||
+        previous.orderId != order.id ||
+        previous.locationId != order.locationId ||
+        !previous.status.allowsExplicitCopy) {
       throw const PrintRequestException(
         'Order is not eligible for reprinting.',
       );
     }
     final original = await store.findInitial(order.locationId, order.id);
+    if (original == null || original.accountId != owner) {
+      throw const PrintRequestException(
+        'Order is not eligible for reprinting.',
+      );
+    }
     return _enqueue(
       builder.build(order),
       config,
       PrintPurpose.reprint,
-      originalJobId: original?.id,
+      originalJobId: original.id,
       owner: owner,
+      previous: previous,
+      isCurrent: isCurrent,
     );
   }
 
@@ -119,6 +134,8 @@ class PrintOrderService {
     String? originalJobId,
     required String? owner,
     bool automatic = false,
+    PrintJob? previous,
+    bool Function()? isCurrent,
   }) async {
     await queue.initialize();
     if ((account != null && (owner == null || owner != account!())) ||
@@ -129,22 +146,33 @@ class PrintOrderService {
       throw const PrintRequestException('Selected printer is not available.');
     }
     final now = DateTime.now().toUtc();
-    final job = await store.insert(
-      PrintJob(
-        id: _id(),
-        orderId: ticket.orderId,
-        locationId: config.locationId,
-        purpose: purpose,
-        status: PrintJobStatus.queued,
-        createdAt: now,
-        updatedAt: now,
-        printerId: config.printerId,
-        ticket: ticket,
-        originalJobId: originalJobId,
-        accountId: owner,
-        automatic: automatic,
-      ),
+    final candidate = PrintJob(
+      id: _id(),
+      orderId: ticket.orderId,
+      locationId: config.locationId,
+      purpose: purpose,
+      status: PrintJobStatus.queued,
+      createdAt: now,
+      updatedAt: now,
+      printerId: config.printerId,
+      ticket: ticket,
+      originalJobId: originalJobId,
+      accountId: owner,
+      automatic: automatic,
     );
+    final job = previous == null
+        ? await store.insert(candidate)
+        : await store.insertReprint(
+            candidate,
+            previous: previous,
+            isCurrent: () =>
+                isCurrent!() && (account == null || account!() == owner),
+          );
+    if (job == null) {
+      throw const PrintRequestException(
+        'The print job changed. Review its current status before trying again.',
+      );
+    }
     if (!automatic) queue.kick();
     return job;
   }

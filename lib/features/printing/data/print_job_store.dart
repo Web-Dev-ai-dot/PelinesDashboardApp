@@ -47,6 +47,37 @@ class PrintJobStore {
     return result;
   }
 
+  /// A confirmation applies to the job that staff actually reviewed.
+  Future<PrintJob?> insertReprint(
+    PrintJob job, {
+    required PrintJob previous,
+    required bool Function() isCurrent,
+  }) async {
+    final result = await database.transaction((tx) async {
+      final rows = await tx.query(
+        'jobs',
+        where: "location_id = ? AND order_id = ? AND purpose != 'test'",
+        whereArgs: [job.locationId, job.orderId],
+        orderBy: 'rowid DESC',
+      );
+      final latest = rows
+          .map(_read)
+          .where((entry) => entry.accountId == job.accountId)
+          .firstOrNull;
+      if (!isCurrent() ||
+          latest == null ||
+          latest.id != previous.id ||
+          latest.status != previous.status ||
+          !latest.status.allowsExplicitCopy) {
+        return null;
+      }
+      await tx.insert('jobs', _row(job));
+      return job;
+    });
+    if (result != null) _notify();
+    return result;
+  }
+
   Future<PrintJob?> findInitial(String locationId, String orderId) async {
     final rows = await database.query(
       'jobs',

@@ -9,7 +9,10 @@ enum PrintJobStatus {
   confirmed,
   failedBeforeSend,
   unknown,
-  cancelled,
+  cancelled;
+
+  bool get allowsExplicitCopy =>
+      this == submitted || this == confirmed || this == unknown;
 }
 
 class PrintJob {
