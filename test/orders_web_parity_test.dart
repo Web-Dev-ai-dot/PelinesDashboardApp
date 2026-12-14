@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +45,7 @@ class _Repository implements OrdersRepository {
   int listCalls = 0, patches = 0, gets = 0;
   Completer<OrderDetail>? pendingPatch;
   final rows = <String, Map<String, dynamic>>{};
+  final details = <String, OrderDetail>{};
   _Repository({bool today = false}) {
     for (final status in [
       OrderStatus.pending,
@@ -81,7 +86,7 @@ class _Repository implements OrdersRepository {
   }
 
   OrderDetail _detail(String id) =>
-      OrderDetail.fromJson({...rows[id]!, 'items': <dynamic>[]});
+      details[id] ?? OrderDetail.fromJson({...rows[id]!, 'items': <dynamic>[]});
   @override
   Future<OrderDetail> updateOrderStatus({
     required String orderId,
@@ -101,18 +106,22 @@ Future<void> _mount(
   WidgetTester tester,
   _Repository repository, {
   double width = 390,
+  double height = 1000,
   double scale = 1,
   String language = 'en',
   bool upcoming = true,
   Widget? child,
+  DateTime? now,
+  String? title,
 }) async {
-  await tester.binding.setSurfaceSize(Size(width, 1000));
+  await tester.binding.setSurfaceSize(Size(width, height));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         currentLocationProvider.overrideWith(_Current.new),
         ordersRepositoryProvider.overrideWithValue(repository),
+        if (now != null) ordersClockProvider.overrideWithValue(() => now),
       ],
       child: MaterialApp(
         theme: AppTheme.light,
@@ -129,18 +138,22 @@ Future<void> _mount(
               .copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
-        home: Scaffold(
-          body:
-              child ??
-              TodayOrdersView(
-                location: location,
-                onChangeLocation: () {},
-                showLocationSelector: false,
-                webOrders: upcoming,
-                initialDateFilter: upcoming
-                    ? OrdersDateFilter.upcoming
-                    : OrdersDateFilter.today,
-              ),
+        home: RepaintBoundary(
+          key: const Key('orders-card-capture'),
+          child: Scaffold(
+            appBar: title == null ? null : AppBar(title: Text(title)),
+            body:
+                child ??
+                TodayOrdersView(
+                  location: location,
+                  onChangeLocation: () {},
+                  showLocationSelector: false,
+                  webOrders: upcoming,
+                  initialDateFilter: upcoming
+                      ? OrdersDateFilter.upcoming
+                      : OrdersDateFilter.today,
+                ),
+          ),
         ),
       ),
     ),
@@ -149,6 +162,117 @@ Future<void> _mount(
 }
 
 void main() {
+  final captureDirectory =
+      Platform.environment['PELINES_CARD_CAPTURE_DIRECTORY'];
+  if (captureDirectory != null) {
+    setUpAll(() async {
+      for (final (family, asset) in [
+        ('Work Sans', 'assets/fonts/work_sans/WorkSans-VariableFont_wght.ttf'),
+        ('Bree Serif', 'assets/fonts/bree_serif/BreeSerif-Regular.ttf'),
+        ('MaterialIcons', 'fonts/MaterialIcons-Regular.otf'),
+      ]) {
+        await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
+      }
+    });
+  }
+
+  for (final (label, size, scale) in [
+    ('tablet-horizontal', const Size(1180, 820), 1.0),
+    ('tablet-vertical', const Size(820, 1180), 1.3),
+    ('movil-texto-ampliado', const Size(390, 844), 2.0),
+  ]) {
+    testWidgets('paired order card layout $label', (tester) async {
+      const event = 'Community dinner and anniversary celebration';
+      const name = 'Alexandra del Valle Montgomery';
+      final scheduled = DateTime.utc(2026, 12, 18, 22, 30);
+      Rect? reference;
+      for (final upcoming in [false, true]) {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final repo = _Repository()..rows.clear();
+        final json = orderJson(id: 'fixture-catering', fulfillment: 'delivery')
+          ..addAll({
+            'orderNumber': 'DEMO-1048',
+            'orderType': 'catering',
+            'contactName': name,
+            'scheduledFor': scheduled.toIso8601String(),
+            'eventDetails': {'eventName': event},
+            'totalCents': 7575,
+            'items': [
+              {
+                'id': 'fixture-item',
+                'productName': 'Roasted vegetable and grilled chicken platter',
+                'quantity': 2,
+                'unitPriceCents': 3500,
+                'lineTotalCents': 7250,
+                'notes': 'Pack the tortillas separately.',
+                'modifiers': [
+                  {
+                    'id': 'fixture-modifier',
+                    'groupName': 'Salsa',
+                    'optionName': 'Extra roasted tomatillo and lime',
+                    'priceDeltaCents': 250,
+                  },
+                ],
+              },
+            ],
+          });
+        repo.rows['fixture-catering'] = json;
+        repo.details['fixture-catering'] = OrderDetail.fromJson(json);
+        await _mount(
+          tester,
+          repo,
+          width: size.width,
+          height: size.height,
+          scale: scale,
+          upcoming: upcoming,
+          title: upcoming ? 'Upcoming' : 'Orders / To Do',
+          now: DateTime.utc(2026, 12, upcoming ? 17 : 18, 19),
+        );
+        final card = find.byType(OrderPreviewCard);
+        Finder within(String text) =>
+            find.descendant(of: card, matching: find.text(text));
+        expect(card, findsOneWidget);
+        for (final label in [
+          'DEMO-1048',
+          '2:30 PM',
+          'CATERING',
+          'Delivery',
+          name,
+          event,
+          r'$75.75',
+        ]) {
+          expect(within(label), findsOneWidget);
+        }
+        final bounds = tester.getRect(card);
+        if (reference != null) {
+          expect(bounds.width, reference.width);
+          expect(bounds.height, reference.height);
+        }
+        reference = bounds;
+        final view = upcoming ? 'upcoming' : 'orders';
+        if (captureDirectory != null) {
+          await _captureCardView(tester, captureDirectory, '$label-$view');
+        }
+        final modifier = within(
+          r'Salsa: Extra roasted tomatillo and lime (+$2.50)',
+        );
+        expect(modifier, findsOneWidget);
+        await tester.ensureVisible(modifier);
+        await tester.pumpAndSettle();
+        expect(modifier.hitTestable(), findsOneWidget);
+        if (captureDirectory != null && scale == 2.0) {
+          await _captureCardView(
+            tester,
+            captureDirectory,
+            '$label-$view-articulos',
+          );
+        }
+        expect(repo.patches, 0);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
+
   testWidgets(
     'Upcoming Picked Up uses real snapshot, type/search/status filters and Refresh',
     (tester) async {
@@ -620,4 +744,23 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+Future<void> _captureCardView(
+  WidgetTester tester,
+  String directory,
+  String file,
+) async {
+  final surface = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(const Key('orders-card-capture')),
+  );
+  await tester.runAsync(() async {
+    final image = await surface.toImage(pixelRatio: 1);
+    try {
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File('$directory/$file.png').writeAsBytes(png.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }

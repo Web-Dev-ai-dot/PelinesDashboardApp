@@ -82,151 +82,153 @@ class _UpcomingOrdersViewState extends State<UpcomingOrdersView> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final query = _search.text.trim().toLowerCase();
-      return RefreshIndicator(
-        onRefresh: widget.onRefresh,
-        child: CustomScrollView(
-          key: const PageStorageKey('upcoming-orders-scroll'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    PelinesInput(
-                      key: const Key('orders-search'),
-                      controller: _search,
-                      variant: PelinesInputVariant.search,
-                      hint: tr(context, 'Search customer, event or order #'),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    const SizedBox(height: 12),
-                    LayoutBuilder(
-                      builder: (context, controls) {
-                        final buttons = <Widget>[
-                          OutlinedButton.icon(
-                            key: const Key('upcoming-sort'),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                              shape: const StadiumBorder(),
-                            ),
-                            onPressed: _sort,
-                            icon: Icon(
-                              _type == null
-                                  ? Icons.sort
-                                  : Icons.check_circle_outline,
-                            ),
-                            label: Text(tr(context, 'Sort by')),
+  Widget build(BuildContext context) {
+    final query = _search.text.trim().toLowerCase();
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: CustomScrollView(
+        key: const PageStorageKey('upcoming-orders-scroll'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  PelinesInput(
+                    key: const Key('orders-search'),
+                    controller: _search,
+                    variant: PelinesInputVariant.search,
+                    hint: tr(context, 'Search customer, event or order #'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 12),
+                  LayoutBuilder(
+                    builder: (context, controls) {
+                      final buttons = <Widget>[
+                        OutlinedButton.icon(
+                          key: const Key('upcoming-sort'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            shape: const StadiumBorder(),
                           ),
-                          OutlinedButton.icon(
-                            key: const Key('upcoming-filters'),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                              shape: const StadiumBorder(),
-                            ),
-                            onPressed: _filter,
-                            icon: Icon(
-                              _filters.isDefault
-                                  ? Icons.tune
-                                  : Icons.filter_alt,
-                            ),
-                            label: Text(tr(context, 'Filters')),
+                          onPressed: _sort,
+                          icon: Icon(
+                            _type == null
+                                ? Icons.sort
+                                : Icons.check_circle_outline,
                           ),
-                        ];
-                        final scale =
-                            MediaQuery.textScalerOf(context).scale(14) / 14;
-                        final paired = controls.maxWidth >= 320 * scale;
-                        return Wrap(
-                          spacing: 12,
-                          runSpacing: 8,
-                          children: [
-                            for (final button in buttons)
-                              SizedBox(
-                                width: paired
-                                    ? (controls.maxWidth - 12) / 2
-                                    : controls.maxWidth,
-                                child: button,
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
+                          label: Text(tr(context, 'Sort by')),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('upcoming-filters'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: _filter,
+                          icon: Icon(
+                            _filters.isDefault ? Icons.tune : Icons.filter_alt,
+                          ),
+                          label: Text(tr(context, 'Filters')),
+                        ),
+                      ];
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(14) / 14;
+                      final paired = controls.maxWidth >= 320 * scale;
+                      return Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          for (final button in buttons)
+                            SizedBox(
+                              width: paired
+                                  ? (controls.maxWidth - 12) / 2
+                                  : controls.maxWidth,
+                              child: button,
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
               ),
             ),
-            ...widget.orders.when(
-              loading: () => [
-                const SliverToBoxAdapter(
-                  child: Center(child: CircularProgressIndicator()),
+          ),
+          ...widget.orders.when(
+            loading: () => [
+              const SliverToBoxAdapter(
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ],
+            error: (error, _) => [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
+                      Text(error.toString()),
+                      PelinesButton(
+                        label: tr(context, 'Try again'),
+                        onPressed: widget.onRetry,
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-              error: (error, _) => [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      children: [
-                        Text(error.toString()),
-                        PelinesButton(
-                          label: tr(context, 'Try again'),
-                          onPressed: widget.onRetry,
+              ),
+            ],
+            data: (state) {
+              bool matches(OrderSummary order) =>
+                  (_type == null || order.orderType == _type) &&
+                  _filters.matches(order) &&
+                  (query.isEmpty ||
+                      [
+                        order.orderNumber,
+                        order.id,
+                        order.contactName,
+                        order.eventName ?? '',
+                        tr(context, orderTypeLabel(order.orderType)),
+                      ].join(' ').toLowerCase().contains(query));
+              final visible = state.orders.where(matches).toList()
+                ..sort(compareOperationalOrders);
+              final locationId = state.snapshotLocationId;
+              final pickedUp = locationId != null
+                  ? filterPickedUpOrders(
+                      state.fullLocationSnapshot ?? const [],
+                      locationId: locationId,
+                      dateFilter: OrdersDateFilter.upcoming,
+                      now: state.boardAt,
+                    ).where(matches).toList()
+                  : <OrderSummary>[];
+              return <Widget>[
+                if (state.isRefreshing)
+                  const SliverToBoxAdapter(
+                    child: LinearProgressIndicator(minHeight: 2),
+                  ),
+                if (state.refreshError != null)
+                  SliverToBoxAdapter(
+                    child: MaterialBanner(
+                      content: Text(
+                        '${state.refreshError} ${tr(context, 'Showing previous data.')}',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: widget.onRefresh,
+                          child: Text(tr(context, 'Retry')),
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
-              data: (state) {
-                bool matches(OrderSummary order) =>
-                    (_type == null || order.orderType == _type) &&
-                    _filters.matches(order) &&
-                    (query.isEmpty ||
-                        [
-                          order.orderNumber,
-                          order.id,
-                          order.contactName,
-                          order.eventName ?? '',
-                          tr(context, orderTypeLabel(order.orderType)),
-                        ].join(' ').toLowerCase().contains(query));
-                final visible = state.orders.where(matches).toList()
-                  ..sort(compareOperationalOrders);
-                final locationId = state.snapshotLocationId;
-                final pickedUp = locationId != null
-                    ? filterPickedUpOrders(
-                        state.fullLocationSnapshot ?? const [],
-                        locationId: locationId,
-                        dateFilter: OrdersDateFilter.upcoming,
-                        now: state.boardAt,
-                      ).where(matches).toList()
-                    : <OrderSummary>[];
-                return <Widget>[
-                  if (state.isRefreshing)
-                    const SliverToBoxAdapter(
-                      child: LinearProgressIndicator(minHeight: 2),
-                    ),
-                  if (state.refreshError != null)
-                    SliverToBoxAdapter(
-                      child: MaterialBanner(
-                        content: Text(
-                          '${state.refreshError} ${tr(context, 'Showing previous data.')}',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: widget.onRefresh,
-                            child: Text(tr(context, 'Retry')),
-                          ),
-                        ],
-                      ),
-                    ),
-                  SliverToBoxAdapter(
-                    key: const ValueKey('upcoming-board'),
+                SliverLayoutBuilder(
+                  key: const ValueKey('upcoming-board'),
+                  builder: (context, constraints) => SliverToBoxAdapter(
                     child: SizedBox(
-                      height: math.max(480, constraints.maxHeight * .8),
+                      height: math.max(
+                        480,
+                        constraints.viewportMainAxisExtent -
+                            constraints.precedingScrollExtent,
+                      ),
                       child: TodoStatusBoard(
                         orders: visible,
                         pickedUpOrders: pickedUp,
@@ -234,12 +236,12 @@ class _UpcomingOrdersViewState extends State<UpcomingOrdersView> {
                       ),
                     ),
                   ),
-                ];
-              },
-            ),
-          ],
-        ),
-      );
-    },
-  );
+                ),
+              ];
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
