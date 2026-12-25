@@ -250,7 +250,11 @@ class OrderPreviewCard extends ConsumerWidget {
                         ),
                       const SizedBox(height: 8),
                       if (statusBoard && !planning) ...[
-                        TodoPrintAction(order: order),
+                        TodoPrintAction(
+                          key: ValueKey('preview-print-${order.id}'),
+                          order: order,
+                          allowReprint: true,
+                        ),
                         const SizedBox(height: 8),
                       ],
                       PelinesButton(

@@ -28,6 +28,7 @@ class _AcceptedCue {
   final DateTime deadline;
   int attempts = 0;
   bool complete = false;
+  Future<bool?> Function(String)? manualVerify;
 }
 
 /// One shared foreground player. Accepted orders use a separate queue from
@@ -52,6 +53,8 @@ class OrderAlertCoordinator {
   static const budget = Duration(minutes: 2);
   static const queuePause = Duration(seconds: 2);
   static const _singlePulseGap = Duration(seconds: 1);
+  // The packaged ringtone is 7.2 s. Leave headroom for native startup.
+  static const _acceptedPlayback = Duration(seconds: 8);
   static const _maxAcceptedAttempts = 3;
   final OrderAlertSound sound;
   final DateTime Function() _now;
@@ -74,6 +77,7 @@ class OrderAlertCoordinator {
   Future<bool?> Function(String)? _verifyAccepted;
   final _accepted = <String, _AcceptedCue>{};
   Set<String> _activeAccepted = {};
+  final _consumedAccepted = <String>{};
   final soundIssue = ValueNotifier<String?>(null);
   bool _confirmation = false;
   DateTime? _nextPulse;
@@ -104,7 +108,11 @@ class OrderAlertCoordinator {
       return;
     }
     entry.repeating = needsDecision;
-    if (!needsDecision && _activeAccepted.contains(orderId)) return;
+    if (!needsDecision &&
+        (_activeAccepted.contains(orderId) ||
+            _accepted.containsKey(orderId) ||
+            _consumedAccepted.contains(orderId)))
+      return;
     if (entry.muted || _confirmation) return;
     if (entry.played && !entry.repeating) return;
     entry.deadline ??= _now().add(budget);
@@ -134,10 +142,26 @@ class OrderAlertCoordinator {
     if (_disposed || !_foreground) return;
     _verifyAccepted = verify;
     _activeAccepted = ids.toSet();
-    _accepted.removeWhere((id, _) => !_activeAccepted.contains(id));
+    _accepted.removeWhere(
+      (id, cue) => !_activeAccepted.contains(id) && cue.manualVerify == null,
+    );
     for (final id in ids) {
+      if (_consumedAccepted.contains(id)) continue;
       _accepted.putIfAbsent(id, () => _AcceptedCue(_now(), _now().add(budget)));
     }
+    _armAccepted();
+  }
+
+  void enqueueManualAcceptance(
+    String id,
+    Future<bool?> Function(String) verify,
+  ) {
+    if (_disposed || !_foreground || _consumedAccepted.contains(id)) return;
+    final cue = _accepted.putIfAbsent(
+      id,
+      () => _AcceptedCue(_now(), _now().add(budget)),
+    );
+    cue.manualVerify = verify;
     _armAccepted();
   }
 
@@ -146,8 +170,7 @@ class OrderAlertCoordinator {
         _disposed ||
         _acceptedInFlight ||
         _playInFlight ||
-        _testInFlight ||
-        _verifyAccepted == null) {
+        _testInFlight) {
       return;
     }
     _acceptedTimer?.cancel();
@@ -156,7 +179,9 @@ class OrderAlertCoordinator {
     final pending = _accepted.entries
         .where(
           (entry) =>
-              !entry.value.complete && now.isBefore(entry.value.deadline),
+              !entry.value.complete &&
+              now.isBefore(entry.value.deadline) &&
+              (entry.value.manualVerify != null || _verifyAccepted != null),
         )
         .toList();
     if (pending.isEmpty) return;
@@ -197,7 +222,8 @@ class OrderAlertCoordinator {
     try {
       bool? verified;
       try {
-        verified = await _verifyAccepted!(id);
+        final verify = cue.manualVerify ?? _verifyAccepted;
+        verified = verify == null ? null : await verify(id);
       } on Object {
         verified = null;
       }
@@ -216,10 +242,9 @@ class OrderAlertCoordinator {
       }
       cue.attempts++;
       _acceptedPlaying = true;
-      _playerFreeAt = _protectedUntil = _now().add(_singlePulseGap);
       OrderSoundResult result;
       try {
-        result = await sound.play();
+        result = await sound.play(accepted: true);
       } on Object {
         result = OrderSoundResult.unavailable;
       }
@@ -227,6 +252,9 @@ class OrderAlertCoordinator {
       if (scope != _scope || _disposed) return;
       final started = result.status == OrderSoundStatus.started;
       final devicePolicy = result.reason == 'devicePolicy';
+      if (started || devicePolicy || result.reason == 'timeout') {
+        _consumedAccepted.add(id);
+      }
       cue.complete =
           started ||
           devicePolicy ||
@@ -234,6 +262,11 @@ class OrderAlertCoordinator {
           cue.attempts >= _maxAcceptedAttempts;
       cue.due = _now().add(cadence);
       if (!current()) return;
+      if (started || result.reason == 'timeout') {
+        _playerFreeAt = _protectedUntil = _now().add(_acceptedPlayback);
+      } else {
+        _playerFreeAt = _protectedUntil = _now().add(_singlePulseGap);
+      }
       if (started) {
         soundIssue.value = null;
       } else if (result.status == OrderSoundStatus.failed) {
@@ -282,6 +315,7 @@ class OrderAlertCoordinator {
     _acceptedTimer?.cancel();
     _acceptedTimer = null;
     _verifyAccepted = null;
+    _accepted.removeWhere((_, cue) => cue.manualVerify != null);
     _playerFreeAt = _protectedUntil = null;
     _verified = false;
     _cancel();
@@ -334,6 +368,7 @@ class OrderAlertCoordinator {
     _acceptedTimer = null;
     _verifyAccepted = null;
     _accepted.clear();
+    _consumedAccepted.clear();
     _activeAccepted.clear();
     _playerFreeAt = _protectedUntil = null;
     unawaited(_stop());

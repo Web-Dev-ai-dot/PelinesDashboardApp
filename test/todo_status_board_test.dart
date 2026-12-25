@@ -401,12 +401,49 @@ void main() {
               findsOneWidget,
             );
           }
-          expect(tester.widget<OutlinedButton>(print).onPressed, isNull);
+          expect(tester.widget<OutlinedButton>(print).onPressed, isNotNull);
+          expect(
+            find.text(
+              result == PrintJobStatus.failedBeforeSend
+                  ? 'Retry'
+                  : 'Reprint ticket',
+            ),
+            findsOneWidget,
+          );
           expect(repo.patches, 0);
         },
       );
     }
   }
+  testWidgets(
+    'Ready preview reprints an existing ticket only with confirmation',
+    (tester) async {
+      final repo = _Repository(today: true);
+      final printer = _PrintService(PrintJobStatus.submitted);
+      await printer.queueInitialPrint(await repo.getOrderById('ready'));
+      await _mount(tester, repo, printer: printer);
+      await tab(tester, 'ready');
+      final print = find.byKey(const Key('todo-print-ready'));
+      await tester.ensureVisible(print);
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(print).onPressed, isNotNull);
+      await tester.tap(print);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(printer.reprints, 0);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(printer.reprints, 0);
+      await tester.tap(print);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Reprint ticket'));
+      await tester.pumpAndSettle();
+      expect(printer.reprints, 1);
+      expect(printer.calls, 1);
+      expect(repo.patches, 0);
+    },
+  );
+
   testWidgets('detail requires a new confirmation for each intentional copy', (
     tester,
   ) async {

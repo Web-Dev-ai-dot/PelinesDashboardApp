@@ -1,6 +1,6 @@
 # Pelines Admin · TestFlight interno
 
-El workflow prepara **1.0.3 (14)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 14 siga libre.
+El workflow prepara **1.0.4 (15)** para `com.tkr.pelinesadmin`. El build 10 se exportó para pruebas internas únicamente. Antes de iniciar, verifica en App Store Connect que el 15 siga libre.
 
 En el proyecto existente de Codemagic, verifica el perfil App Store y el certificado Apple Distribution vigentes para el equipo `B4YBH74VKG`. Conserva el grupo `apple_upload` y su cuenta autorizada. Configura estas variables de aplicación en `pelines_production`.
 

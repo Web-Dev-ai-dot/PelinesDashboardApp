@@ -7,14 +7,20 @@ import 'package:pelines_admin_app/features/orders/providers/order_alert_coordina
 class _Sound implements OrderAlertSound {
   int plays = 0;
   final soundCounts = <int>[];
+  final acceptedModes = <bool>[];
   int stops = 0;
   int inFlight = 0;
   int maxInFlight = 0;
   bool fail = false;
   Completer<void>? hold;
   @override
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) async {
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  }) async {
     plays++;
+    acceptedModes.add(accepted);
     soundCounts.add(soundCount);
     inFlight++;
     if (inFlight > maxInFlight) maxInFlight = inFlight;
@@ -95,7 +101,7 @@ void main() {
       expect(coordinator.soundIssue.value, isNull);
       final detail = Completer<bool?>();
       coordinator.updateAccepted(['first', 'late'], (_) => detail.future);
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 8));
       coordinator.suspend();
       detail.complete(true);
       await tester.pump();
@@ -109,6 +115,27 @@ void main() {
       expect(sound.plays, 2);
     },
   );
+
+  testWidgets('accepted ringtone reserves the shared player once per order', (
+    tester,
+  ) async {
+    setup(tester);
+    coordinator.dismiss();
+    coordinator.updateAccepted(['A', 'B'], (_) async => true);
+    await tester.pump(Duration.zero);
+    expect(sound.acceptedModes, [true]);
+    coordinator.updateAccepted(['A', 'B'], (_) async => true);
+    await tester.pump(const Duration(milliseconds: 7999));
+    expect(sound.acceptedModes, [true]);
+    expect(await coordinator.testSound(), OrderSoundResult.busy);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(sound.acceptedModes, [true, true]);
+    coordinator.updateAccepted(['A', 'B'], (_) async => true);
+    await tester.pump(const Duration(seconds: 9));
+    expect(sound.acceptedModes, [true, true]);
+    expect(await coordinator.testSound(), OrderSoundResult.started);
+    expect(sound.acceptedModes, [true, true, false]);
+  });
 
   testWidgets('deadline stops a triple pattern resumed just before 2 minutes', (
     tester,

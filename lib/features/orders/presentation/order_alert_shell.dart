@@ -51,6 +51,14 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
       _startPolling();
     }
     if (!_isResumed) _feedback.suspend();
+    ref.listenManual<ManualAcceptance?>(manualAcceptanceProvider, (_, event) {
+      if (event == null || !_isCurrentScope(event.locationId, event.account))
+        return;
+      _feedback.enqueueManualAcceptance(
+        event.orderId,
+        (id) => _verifyAccepted(id, event.locationId, event.account),
+      );
+    });
     // Seed from an already-loaded snapshot as well as subsequent polling.
     ref.listenManual<AsyncValue<TodayOrdersState>>(
       todayOrdersProvider,
@@ -106,28 +114,38 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
       accountId: account,
       snapshotAt: snapshot.refreshedAt,
     );
-    bool current() =>
-        mounted &&
-        !_sessionEnded &&
-        _isResumed &&
-        ref.read(currentLocationProvider).value?.id == location &&
-        ref.read(authControllerProvider).value?.profile.id == account;
-    if (!current() || serial != _snapshot) return;
+    if (!_isCurrentScope(location, account) || serial != _snapshot) return;
     final state = ref.read(orderAlertsProvider).value;
     if (state?.locationId != location) return;
-    _feedback.updateAccepted(state!.acceptedIds, (id) async {
-      if (!current()) return null;
-      try {
-        final order = await ref.read(ordersRepositoryProvider).getOrderById(id);
-        if (!current()) return null;
-        return order.id == id &&
-            order.locationId == location &&
-            order.paymentStatus.isPaid &&
-            OrderAlertCoordinator.isAcceptedStatus(order.status);
-      } on ApiException catch (error) {
-        return error.statusCode == 404 ? false : null;
-      }
-    });
+    _feedback.updateAccepted(
+      state!.acceptedIds,
+      (id) => _verifyAccepted(id, location, account),
+    );
+  }
+
+  bool _isCurrentScope(String location, String? account) =>
+      mounted &&
+      !_sessionEnded &&
+      _isResumed &&
+      ref.read(currentLocationProvider).value?.id == location &&
+      ref.read(authControllerProvider).value?.profile.id == account;
+
+  Future<bool?> _verifyAccepted(
+    String id,
+    String location,
+    String? account,
+  ) async {
+    if (!_isCurrentScope(location, account)) return null;
+    try {
+      final order = await ref.read(ordersRepositoryProvider).getOrderById(id);
+      if (!_isCurrentScope(location, account)) return null;
+      return order.id == id &&
+          order.locationId == location &&
+          order.paymentStatus.isPaid &&
+          OrderAlertCoordinator.isAcceptedStatus(order.status);
+    } on ApiException catch (error) {
+      return error.statusCode == 404 ? false : null;
+    }
   }
 
   @override

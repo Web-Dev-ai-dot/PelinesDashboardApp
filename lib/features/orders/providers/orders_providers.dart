@@ -278,6 +278,23 @@ class OrderNotesController extends Notifier<OrderNotesState> {
   }
 }
 
+typedef ManualAcceptance = ({
+  String orderId,
+  String locationId,
+  String account,
+});
+final manualAcceptanceProvider =
+    NotifierProvider<ManualAcceptanceSignal, ManualAcceptance?>(
+      ManualAcceptanceSignal.new,
+    );
+
+class ManualAcceptanceSignal extends Notifier<ManualAcceptance?> {
+  @override
+  ManualAcceptance? build() => null;
+
+  void publish(ManualAcceptance event) => state = event;
+}
+
 enum OrderMutationPhase { idle, submitting, reconciling, success, error }
 
 class OrderMutationState {
@@ -389,6 +406,9 @@ class OrderMutationController extends Notifier<OrderMutationState> {
       canonicalOrder: order,
       action: action,
     );
+    final account = action == OrderStatusAction.acceptOrder
+        ? ref.read(authControllerProvider).value?.profile.id
+        : null;
     final OrderDetail? canonical = await _preflight(order, action);
     if (canonical == null) return;
     try {
@@ -405,7 +425,7 @@ class OrderMutationController extends Notifier<OrderMutationState> {
         canonicalOrder: provisional,
         action: action,
       );
-      await _reconcileAfterSuccess(action);
+      await _reconcileAfterSuccess(action, canonical.locationId, account);
     } on ApiException catch (error) {
       if (action == OrderStatusAction.cancelOrder && error.statusCode != 401) {
         await _reconcileCancellation(canonical);
@@ -416,7 +436,7 @@ class OrderMutationController extends Notifier<OrderMutationState> {
               error.statusCode! >= 400 &&
               error.statusCode! < 500 &&
               error.statusCode != 401) {
-        await _reconcileAmbiguous(canonical, action, error);
+        await _reconcileAmbiguous(canonical, action, error, account);
       } else {
         state = OrderMutationState(
           phase: OrderMutationPhase.error,
@@ -564,7 +584,37 @@ class OrderMutationController extends Notifier<OrderMutationState> {
     }
   }
 
-  Future<void> _reconcileAfterSuccess(OrderStatusAction action) async {
+  void _announceAcceptance(
+    OrderStatusAction action,
+    OrderDetail order,
+    String location,
+    String? account,
+  ) {
+    if (action != OrderStatusAction.acceptOrder ||
+        account == null ||
+        order.id != orderId ||
+        order.locationId != location ||
+        !order.paymentStatus.isPaid)
+      return;
+    try {
+      if (ref.read(authControllerProvider).value?.profile.id != account ||
+          ref.read(currentLocationProvider).value?.id != location)
+        return;
+      ref.read(manualAcceptanceProvider.notifier).publish((
+        orderId: order.id,
+        locationId: location,
+        account: account,
+      ));
+    } on Object {
+      // An alert failure must never change mutation reconciliation.
+    }
+  }
+
+  Future<void> _reconcileAfterSuccess(
+    OrderStatusAction action,
+    String location,
+    String? account,
+  ) async {
     try {
       final OrderDetail canonical = await ref
           .read(ordersRepositoryProvider)
@@ -578,6 +628,7 @@ class OrderMutationController extends Notifier<OrderMutationState> {
             ? action.successMessageFor(canonical.fulfillmentType)
             : 'Order status changed while the request was being processed.',
       );
+      if (applied) _announceAcceptance(action, canonical, location, account);
       ref.invalidate(orderDetailProvider(orderId));
       ref.invalidate(todayOrdersProvider);
       await ref.read(todayOrdersProvider.future);
@@ -595,6 +646,7 @@ class OrderMutationController extends Notifier<OrderMutationState> {
     OrderDetail original,
     OrderStatusAction action,
     ApiException patchError,
+    String? account,
   ) async {
     state = OrderMutationState(
       phase: OrderMutationPhase.reconciling,
@@ -623,6 +675,8 @@ class OrderMutationController extends Notifier<OrderMutationState> {
             : 'Order status changed while the request was being processed.',
         terminalRetryAllowed: terminalRetryAllowed,
       );
+      if (applied)
+        _announceAcceptance(action, canonical, original.locationId, account);
       ref.invalidate(orderDetailProvider(orderId));
       ref.invalidate(todayOrdersProvider);
       await ref.read(todayOrdersProvider.future);

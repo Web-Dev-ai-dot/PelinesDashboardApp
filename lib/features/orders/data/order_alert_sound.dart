@@ -31,7 +31,11 @@ class OrderSoundResult {
 }
 
 abstract interface class OrderAlertSound {
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false});
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  });
   Future<void> stop();
   Future<void> dispose();
 }
@@ -44,12 +48,17 @@ class AssetOrderAlertSound implements OrderAlertSound {
   static const _replyTimeout = Duration(seconds: 5);
 
   @override
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) async {
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  }) async {
     try {
       final result = await _channel
           .invokeMapMethod<String, Object?>('play', {
             'soundCount': soundCount,
             if (test) 'test': true,
+            if (accepted) 'accepted': true,
           })
           .timeout(_replyTimeout);
       final reason = result?['reason'];

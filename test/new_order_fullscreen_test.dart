@@ -150,12 +150,18 @@ class _Store implements OrderAlertStore {
 class _Sound implements OrderAlertSound {
   int plays = 0;
   final soundCounts = <int>[];
+  final acceptedModes = <bool>[];
   int stops = 0;
   bool fail = false;
   @override
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) async {
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  }) async {
     plays++;
     soundCounts.add(soundCount);
+    acceptedModes.add(accepted);
     if (fail) throw StateError('native effects unavailable');
     return OrderSoundResult.started;
   }
@@ -495,7 +501,7 @@ void main() {
       await h.emit(tester);
       await tester.pump(const Duration(seconds: 2));
       await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 8));
       await tester.pump();
       expect(h.sound.soundCounts.where((count) => count == 1), hasLength(2));
       expect(h.unseen, ['manual', 'automatic-a', 'automatic-b']);
@@ -541,7 +547,7 @@ void main() {
         createdAt: recent,
       );
       await h.emit(tester);
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 8));
       await tester.pumpAndSettle();
       expect(h.sound.soundCounts, [1, 1]);
       expect(h.unseen, ['preparing', 'ready']);
@@ -1248,6 +1254,8 @@ void main() {
     '10.4 Accept stops before delayed mutation; Mute remains enabled',
     (tester) async {
       final h = await _pump(tester);
+      (h.container.read(authControllerProvider.notifier) as _Auth).signedIn();
+      await h.emit(tester);
       h.repo.orders['A'] = _detail('A');
       await h.emit(tester);
       h.repo.holdPatch = Completer<void>();
@@ -1269,6 +1277,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(h.repo.patches, 1);
       expect(h.unseen, isEmpty);
+      await tester.pump(Duration.zero);
+      expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
+      await h.emit(tester);
+      await tester.pump(const Duration(seconds: 9));
+      expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
     },
   );
 

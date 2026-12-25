@@ -53,6 +53,21 @@ void main() {
     },
   );
 
+  test('confirmed order sends one accepted playback request', () async {
+    var plays = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'play');
+      expect(call.arguments, {'soundCount': 1, 'accepted': true});
+      plays++;
+      return {'status': 'started'};
+    });
+    expect(
+      await AssetOrderAlertSound().play(accepted: true),
+      OrderSoundResult.started,
+    );
+    expect(plays, 1);
+  });
+
   testWidgets(
     'an unanswered play reports a timeout and later alerts can play',
     (tester) async {

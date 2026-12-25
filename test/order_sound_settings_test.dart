@@ -13,7 +13,11 @@ class _Sound implements OrderAlertSound {
   int starts = 0;
   int stops = 0;
   @override
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) {
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  }) {
     expect(test, isTrue);
     expect(soundCount, 1);
     starts++;

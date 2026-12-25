@@ -659,7 +659,11 @@ class _HeldStore extends _MemoryStore {
 class _FakeSound implements OrderAlertSound {
   int playCalls = 0;
   @override
-  Future<OrderSoundResult> play({int soundCount = 1, bool test = false}) async {
+  Future<OrderSoundResult> play({
+    int soundCount = 1,
+    bool test = false,
+    bool accepted = false,
+  }) async {
     playCalls++;
     return OrderSoundResult.started;
   }

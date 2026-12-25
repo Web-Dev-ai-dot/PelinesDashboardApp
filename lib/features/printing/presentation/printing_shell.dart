@@ -25,7 +25,6 @@ class _PrintingShellState extends ConsumerState<PrintingShell>
   StreamSubscription<void>? _queueEvents;
   bool _foreground = false;
   bool _failed = false;
-  bool _coverageLimited = false;
   bool _running = false, _requested = false;
 
   @override
@@ -115,7 +114,6 @@ class _PrintingShellState extends ConsumerState<PrintingShell>
             if (mounted) {
               setState(() {
                 _failed = enabled;
-                _coverageLimited = enabled;
               });
             }
           } on Object {
@@ -130,7 +128,7 @@ class _PrintingShellState extends ConsumerState<PrintingShell>
           continue;
         }
         try {
-          final limited = await _runtime!.evaluate(
+          await _runtime!.evaluate(
             snapshot.fullLocationSnapshot!,
             location,
             refreshedAt: snapshot.refreshedAt,
@@ -138,7 +136,6 @@ class _PrintingShellState extends ConsumerState<PrintingShell>
           if (mounted) {
             setState(() {
               _failed = false;
-              _coverageLimited = limited;
             });
           }
         } on Object {
@@ -175,24 +172,16 @@ class _PrintingShellState extends ConsumerState<PrintingShell>
         : _runtime?.legacySimulationDisabled == true
         ? 'Printer simulation was disabled. Select a network printer in Printer Settings.'
         : null;
-    final coverageWarning = _coverageLimited
-        ? 'Auto-print checks the orders returned by the server. Complete coverage cannot be verified.'
-        : null;
     return Column(
       children: [
-        if (warning != null || coverageWarning != null)
+        if (warning != null)
           Material(
             color: Theme.of(context).colorScheme.errorContainer,
             child: SafeArea(
               bottom: false,
               child: Padding(
                 padding: const EdgeInsets.all(8),
-                child: Text(
-                  [
-                    if (warning != null) tr(context, warning),
-                    if (coverageWarning != null) tr(context, coverageWarning),
-                  ].join('\n'),
-                ),
+                child: Text(tr(context, warning)),
               ),
             ),
           ),

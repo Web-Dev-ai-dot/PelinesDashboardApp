@@ -29,7 +29,7 @@ class MainActivity : FlutterActivity() {
                 val cancel: () -> Unit = { patternHandler.removeCallbacks(task) }
                 cancel
             },
-            playSound = ::playDing,
+            playSound = { done -> playDing("new_order.wav", done) },
             stopSound = ::releaseAudio,
         )
     }
@@ -44,6 +44,7 @@ class MainActivity : FlutterActivity() {
     private fun stopAlert() {
         pulseUntil = 0L
         pattern.stop()
+        releaseAudio()
         try { vibrator?.cancel() } catch (_: Exception) { }
     }
 
@@ -63,7 +64,7 @@ class MainActivity : FlutterActivity() {
                 notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL)
     }
 
-    private fun playDing(completed: (Boolean) -> Unit) {
+    private fun playDing(asset: String, completed: (Boolean) -> Unit) {
         if (!soundAllowed() || alertPlayer != null) {
             completed(false)
             return
@@ -74,7 +75,7 @@ class MainActivity : FlutterActivity() {
             player.setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            assets.openFd("flutter_assets/assets/sounds/new_order.wav").use {
+            assets.openFd("flutter_assets/assets/sounds/$asset").use {
                 player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
             }
             player.isLooping = false
@@ -139,7 +140,12 @@ class MainActivity : FlutterActivity() {
                         }
                     } catch (_: Exception) { }
                     if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-                        pattern.start(if (test) 1 else call.argument<Int>("soundCount") ?: 1)
+                        if (call.argument<Boolean>("accepted") == true) {
+                            // The file contains one finite ringtone sequence.
+                            playDing("accepted_order_ringtone.wav") { }
+                        } else {
+                            pattern.start(if (test) 1 else call.argument<Int>("soundCount") ?: 1)
+                        }
                     }
                     result.success(when {
                         audio.ringerMode != AudioManager.RINGER_MODE_NORMAL ->

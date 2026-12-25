@@ -49,7 +49,8 @@ private final class OrderAlertFeedback: NSObject, AVAudioPlayerDelegate {
         let arguments = call.arguments as? [String: Any]
         result(self.play(
           soundCount: arguments?["soundCount"] as? Int ?? 1,
-          test: arguments?["test"] as? Bool ?? false
+          test: arguments?["test"] as? Bool ?? false,
+          accepted: arguments?["accepted"] as? Bool ?? false
         ))
       case "stop": self.stop(); result(nil)
       default: result(FlutterMethodNotImplemented)
@@ -95,7 +96,7 @@ private final class OrderAlertFeedback: NSObject, AVAudioPlayerDelegate {
     })
   }
 
-  private func play(soundCount: Int, test: Bool) -> [String: String] {
+  private func play(soundCount: Int, test: Bool, accepted: Bool) -> [String: String] {
     guard foreground, UIApplication.shared.applicationState == .active else {
       return ["status": "skipped", "reason": "inactive"]
     }
@@ -104,7 +105,7 @@ private final class OrderAlertFeedback: NSObject, AVAudioPlayerDelegate {
           ProcessInfo.processInfo.systemUptime >= pulseUntil,
           player?.isPlaying != true else { return ["status": "skipped", "reason": "busy"] }
     stop()
-    remainingSounds = test ? 1 : min(3, max(1, soundCount))
+    remainingSounds = (test || accepted) ? 1 : min(3, max(1, soundCount))
     pulseUntil = ProcessInfo.processInfo.systemUptime + 0.55
     let session = AVAudioSession.sharedInstance()
     do {
@@ -116,7 +117,8 @@ private final class OrderAlertFeedback: NSObject, AVAudioPlayerDelegate {
       stop()
       return ["status": "failed", "reason": "session"]
     }
-    if let failure = playDing(token: patternGeneration) {
+    let asset = accepted ? "accepted_order_ringtone.wav" : "new_order.wav"
+    if let failure = playDing(token: patternGeneration, asset: asset) {
       stop()
       return ["status": "failed", "reason": failure]
     }
@@ -152,11 +154,11 @@ private final class OrderAlertFeedback: NSObject, AVAudioPlayerDelegate {
   }
 
   /// A nil result means AVAudioPlayer accepted the start request.
-  private func playDing(token: UInt64) -> String? {
+  private func playDing(token: UInt64, asset: String = "new_order.wav") -> String? {
     guard token == patternGeneration, remainingSounds > 0,
           foreground, UIApplication.shared.applicationState == .active,
           player == nil else { return "playback" }
-    let key = FlutterDartProject.lookupKey(forAsset: "assets/sounds/new_order.wav")
+    let key = FlutterDartProject.lookupKey(forAsset: "assets/sounds/\(asset)")
     guard let path = Bundle.main.path(forResource: key, ofType: nil) else { return "asset" }
     do {
       let audio = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))

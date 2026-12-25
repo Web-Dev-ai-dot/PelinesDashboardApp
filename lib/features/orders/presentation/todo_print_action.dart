@@ -10,8 +10,8 @@ import '../../printing/providers/printing_providers.dart';
 import '../models/order_models.dart';
 import '../providers/orders_providers.dart';
 
-/// The order detail can request a confirmed copy. List cards only request the
-/// idempotent initial job.
+/// Requests the idempotent initial job or, on detail and operational cards,
+/// a separately confirmed copy of an existing job.
 class TodoPrintAction extends ConsumerStatefulWidget {
   const TodoPrintAction({
     required this.order,
