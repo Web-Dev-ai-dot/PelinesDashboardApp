@@ -466,8 +466,14 @@ class PrintingRuntime {
       if (saved.enabled && saved.transport == PrinterTransport.network) {
         legacySimulationDisabled = false;
       }
-      final enabled = (await settings.list()).where((s) => s.enabled);
-      await _select(enabled.isEmpty ? saved : enabled.first);
+      if (sessionScoped) {
+        if (active && owner == _account && saved.locationId == _location) {
+          await _select(saved);
+        }
+      } else {
+        final enabled = (await settings.list()).where((s) => s.enabled);
+        await _select(enabled.isEmpty ? saved : enabled.first);
+      }
     });
     return saved;
   }

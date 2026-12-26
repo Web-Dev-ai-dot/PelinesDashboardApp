@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:pelines_admin_app/features/orders/data/orders_repository.dart';
 import 'package:pelines_admin_app/features/orders/models/order_models.dart';
 import 'package:pelines_admin_app/features/printing/models/ticket_document.dart';
 import 'package:pelines_admin_app/features/printing/application/esc_pos_ticket_renderer.dart';
@@ -103,6 +104,11 @@ class TestConnector implements PrinterSocketConnector {
     sockets.add(socket);
     return socket;
   }
+}
+
+class _NoOrders implements OrdersRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -480,6 +486,138 @@ void main() {
         }
       },
     );
+  });
+
+  group('printer settings across app and session lifecycles', () {
+    late Directory folder;
+    late TestConnector connector;
+    late PrintingRuntime runtime;
+    final orders = _NoOrders();
+
+    Future<PrintingRuntime> open() async {
+      final engine = PrintingRuntime(
+        await openPrintingDatabase(
+          factory: databaseFactoryFfiNoIsolate,
+          path: '${folder.path}/printers.db',
+        ),
+        connector: connector,
+        sessionScoped: true,
+      );
+      await engine.start();
+      return engine;
+    }
+
+    Future<void> scope(
+      String? account,
+      String? location, {
+      bool foreground = true,
+    }) => runtime.updateScope(
+      account,
+      location,
+      account == null ? null : orders,
+      foreground: foreground,
+    );
+
+    setUp(() async {
+      folder = await Directory.systemTemp.createTemp(
+        'pelines-printer-restore-',
+      );
+      connector = TestConnector();
+      runtime = await open();
+    });
+    tearDown(() async {
+      await runtime.dispose();
+      await databaseFactoryFfiNoIsolate.deleteDatabase(
+        '${folder.path}/printers.db',
+      );
+      await folder.delete();
+    });
+
+    test(
+      'saving a disabled branch never selects another branch printer',
+      () async {
+        final original = network();
+        await scope('staff-a', original.locationId);
+        await runtime.saveSettings(original);
+        await runtime.dispose();
+        runtime = await open();
+
+        final other = network(
+          location: 'other',
+          host: '192.168.1.51',
+        ).copyWith(enabled: false);
+        await scope('staff-a', other.locationId);
+        expect(runtime.selectedAdapter.printer.id, isNot(original.printerId));
+        await runtime.saveSettings(other);
+        expect(runtime.selectedAdapter.printer.id, other.printerId);
+        expect(
+          (await runtime.settings.read(original.locationId)).toJson(),
+          original.toJson(),
+        );
+        expect(
+          (await runtime.settings.read(other.locationId)).toJson(),
+          other.toJson(),
+        );
+        expect(connector.calls, 0);
+      },
+    );
+
+    test('restores saved endpoint and activation through restart and scope changes', () async {
+      final draft = network(port: 9200).copyWith(
+        displayName: 'Kitchen Epson',
+        autoPrintRegularAsap: true,
+        autoPrintScheduled: true,
+        autoPrintCatering: true,
+      );
+      final location = draft.locationId;
+      await scope('staff-a', location);
+      final saved = await runtime.saveSettings(draft, activateAutomatic: true);
+      expect(saved.autoPrintAccount, 'staff-a');
+      expect(saved.asapSince, isNotNull);
+      expect(saved.scheduledSince, isNotNull);
+      expect(saved.cateringSince, isNotNull);
+      final first = await runtime.service.queueTestPrint(location);
+      await runtime.queue.idle;
+      expect(
+        (await runtime.jobs.get(first.id))!.status,
+        PrintJobStatus.submitted,
+      );
+      expect(connector.sockets.single.destroys, 1);
+      connector.error = const SocketException('unreachable');
+      final failed = await runtime.service.queueTestPrint(location);
+      await runtime.queue.idle;
+      expect(
+        (await runtime.jobs.get(failed.id))!.status,
+        PrintJobStatus.failedBeforeSend,
+      );
+      expect((await runtime.settings.read(location)).toJson(), saved.toJson());
+      await runtime.dispose();
+
+      connector = TestConnector();
+      runtime = await open();
+      await scope('staff-a', location);
+      await scope('staff-a', location, foreground: false);
+      await scope('staff-a', location);
+      await scope(null, null);
+      await scope('staff-b', location);
+      expect(await runtime.hasAutomaticPrinting(location), isFalse);
+      await scope('staff-b', 'other');
+      expect((await runtime.settings.read('other')).enabled, isFalse);
+      await scope('staff-a', location);
+      await runtime.queue.idle;
+      expect(await runtime.hasAutomaticPrinting(location), isTrue);
+      expect((await runtime.settings.read(location)).toJson(), saved.toJson());
+      expect(runtime.selectedAdapter.printer.id, saved.printerId);
+      expect(connector.calls, 0);
+      final next = await runtime.service.queueTestPrint(location);
+      await runtime.queue.idle;
+      expect(
+        (await runtime.jobs.get(next.id))!.status,
+        PrintJobStatus.submitted,
+      );
+      expect(connector.endpoints.single.host, draft.host);
+      expect(connector.endpoints.single.port, 9200);
+    });
   });
 
   group('persisted pipeline and selection', () {
