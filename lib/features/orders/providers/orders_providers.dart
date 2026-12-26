@@ -594,12 +594,14 @@ class OrderMutationController extends Notifier<OrderMutationState> {
         account == null ||
         order.id != orderId ||
         order.locationId != location ||
-        !order.paymentStatus.isPaid)
+        !order.paymentStatus.isPaid) {
       return;
+    }
     try {
       if (ref.read(authControllerProvider).value?.profile.id != account ||
-          ref.read(currentLocationProvider).value?.id != location)
+          ref.read(currentLocationProvider).value?.id != location) {
         return;
+      }
       ref.read(manualAcceptanceProvider.notifier).publish((
         orderId: order.id,
         locationId: location,
@@ -675,8 +677,9 @@ class OrderMutationController extends Notifier<OrderMutationState> {
             : 'Order status changed while the request was being processed.',
         terminalRetryAllowed: terminalRetryAllowed,
       );
-      if (applied)
+      if (applied) {
         _announceAcceptance(action, canonical, original.locationId, account);
+      }
       ref.invalidate(orderDetailProvider(orderId));
       ref.invalidate(todayOrdersProvider);
       await ref.read(todayOrdersProvider.future);

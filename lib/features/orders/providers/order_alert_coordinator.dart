@@ -111,8 +111,9 @@ class OrderAlertCoordinator {
     if (!needsDecision &&
         (_activeAccepted.contains(orderId) ||
             _accepted.containsKey(orderId) ||
-            _consumedAccepted.contains(orderId)))
+            _consumedAccepted.contains(orderId))) {
       return;
+    }
     if (entry.muted || _confirmation) return;
     if (entry.played && !entry.repeating) return;
     entry.deadline ??= _now().add(budget);

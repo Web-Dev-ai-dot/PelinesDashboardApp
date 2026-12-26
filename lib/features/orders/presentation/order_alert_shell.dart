@@ -52,8 +52,9 @@ class _OrderAlertShellState extends ConsumerState<OrderAlertShell>
     }
     if (!_isResumed) _feedback.suspend();
     ref.listenManual<ManualAcceptance?>(manualAcceptanceProvider, (_, event) {
-      if (event == null || !_isCurrentScope(event.locationId, event.account))
+      if (event == null || !_isCurrentScope(event.locationId, event.account)) {
         return;
+      }
       _feedback.enqueueManualAcceptance(
         event.orderId,
         (id) => _verifyAccepted(id, event.locationId, event.account),
