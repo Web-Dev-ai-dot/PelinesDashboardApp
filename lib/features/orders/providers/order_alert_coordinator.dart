@@ -15,7 +15,6 @@ final orderAlertCoordinatorProvider = Provider<OrderAlertCoordinator>((ref) {
 
 class _AlertBudget {
   DateTime? deadline;
-  bool muted = false;
   bool resolved = false;
   bool played = false;
   bool repeating = false;
@@ -114,7 +113,7 @@ class OrderAlertCoordinator {
             _consumedAccepted.contains(orderId))) {
       return;
     }
-    if (entry.muted || _confirmation) return;
+    if (_confirmation) return;
     if (entry.played && !entry.repeating) return;
     entry.deadline ??= _now().add(budget);
     _arm();
@@ -281,12 +280,6 @@ class OrderAlertCoordinator {
     }
   }
 
-  void mute() {
-    if (_entry == null) return;
-    _entry?.muted = true;
-    _cancel();
-  }
-
   void beginConfirmation() {
     if (_entry == null) return;
     _confirmation = true;
@@ -297,7 +290,7 @@ class OrderAlertCoordinator {
     if (_entry == null) return;
     _confirmation = false;
     if (confirmed) {
-      mute();
+      resolve();
     } else {
       _nextPulse = _now().add(queuePause);
       _arm();
@@ -413,7 +406,6 @@ class OrderAlertCoordinator {
         _verified &&
         !_confirmation &&
         entry != null &&
-        !entry.muted &&
         !entry.soundUnavailable &&
         !entry.resolved &&
         entry.deadline != null &&

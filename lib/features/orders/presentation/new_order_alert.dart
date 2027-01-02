@@ -118,7 +118,7 @@ class _NewOrderAlertQueueState extends ConsumerState<NewOrderAlertQueue> {
     if (_advancing || _current == null) return;
     _advancing = true;
     final feedback = ref.read(orderAlertCoordinatorProvider);
-    feedback.mute();
+    feedback.resolve();
     await ref.read(orderAlertsProvider.notifier).acknowledge(_current!);
     if (!mounted) return;
     if (feedback.locationId != widget.location.id ||
@@ -370,14 +370,14 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
   Future<void> _finish() async {
     if (!_active) return;
     _request++;
-    _feedback.mute();
+    _feedback.resolve();
     _completed = true;
     await widget.onComplete();
   }
 
   Future<void> _accept(OrderDetail order) async {
     if (!_active || _acting || _loading) return;
-    _feedback.mute();
+    _feedback.resolve();
     setState(() => _acting = true);
     try {
       await ref
@@ -521,17 +521,6 @@ class _NewOrderDecisionState extends ConsumerState<_NewOrderDecision>
                         ),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    key: const Key('alert-mute'),
-                    color: Colors.white,
-                    tooltip: tr(context, 'Mute'),
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    icon: const Icon(Icons.volume_off_outlined, size: 20),
-                    onPressed: _feedback.mute,
                   ),
                   IconButton(
                     key: const Key('alert-defer'),

@@ -375,7 +375,6 @@ const spanishCatalog = <String, String>{
   'Paid with': 'Pagado con',
   'Internal Admin Notes': 'Notas internas',
   'Save Note': 'Guardar nota',
-  'Mute': 'Silenciar',
   "0 = No minimum": "0 = Sin compra mínima",
   "0 = No daily limit": "0 = Sin límite diario",
   "Save Regular": "Guardar pedidos regulares",

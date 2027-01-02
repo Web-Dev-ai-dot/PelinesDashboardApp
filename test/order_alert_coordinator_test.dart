@@ -185,12 +185,14 @@ void main() {
     expect(coordinator.orderId, 'A');
   });
 
-  testWidgets('Mute stays muted through refresh and resume', (tester) async {
+  testWidgets('Resolved alert stays stopped through refresh and resume', (
+    tester,
+  ) async {
     setup(tester);
     verify();
     await tester.pump(Duration.zero);
     final stops = sound.stops;
-    coordinator.mute();
+    coordinator.resolve();
     expect(sound.stops, stops + 1);
     expect(coordinator.orderId, 'A');
     coordinator.suspend();
@@ -219,7 +221,7 @@ void main() {
     expect(coordinator.hasTimer, isFalse);
   });
 
-  testWidgets('confirmed cancel stays muted; autoaccepted only pulses once', (
+  testWidgets('confirmed cancel stays stopped; autoaccepted only pulses once', (
     tester,
   ) async {
     setup(tester);
@@ -266,24 +268,25 @@ void main() {
     },
   );
 
-  testWidgets('one timer, late play completion cannot revive muted session', (
-    tester,
-  ) async {
-    setup(tester);
-    sound.hold = Completer<void>();
-    verify();
-    await tester.pump(Duration.zero);
-    for (var i = 0; i < 10; i++) {
+  testWidgets(
+    'one timer, late play completion cannot revive resolved session',
+    (tester) async {
+      setup(tester);
+      sound.hold = Completer<void>();
       verify();
-    }
-    await tester.pump(const Duration(seconds: 20));
-    expect(sound.plays, 1);
-    coordinator.mute();
-    sound.hold!.complete();
-    await tester.pump(Duration.zero);
-    expect(coordinator.hasTimer, isFalse);
-    expect(sound.maxInFlight, 1);
-  });
+      await tester.pump(Duration.zero);
+      for (var i = 0; i < 10; i++) {
+        verify();
+      }
+      await tester.pump(const Duration(seconds: 20));
+      expect(sound.plays, 1);
+      coordinator.resolve();
+      sound.hold!.complete();
+      await tester.pump(Duration.zero);
+      expect(coordinator.hasTimer, isFalse);
+      expect(sound.maxInFlight, 1);
+    },
+  );
 
   testWidgets('A B C transition uses one timer and a fresh budget per order', (
     tester,
@@ -296,8 +299,6 @@ void main() {
       verify();
     });
     expect(coordinator.hasTimer, isTrue);
-    coordinator
-        .mute(); // Always accessible Mute cannot strand queue transition.
     await tester.pump(const Duration(seconds: 1));
     expect(sound.plays, 1);
     await tester.pump(const Duration(seconds: 1));
@@ -350,7 +351,7 @@ void main() {
     await tester.pump(Duration.zero);
     await tester.pump(const Duration(seconds: 5));
     expect(sound.plays, 2);
-    coordinator.mute();
+    coordinator.resolve();
     expect(coordinator.hasTimer, isFalse);
     expect(sound.maxInFlight, 1);
   });

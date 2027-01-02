@@ -459,6 +459,11 @@ void main() {
         );
         expect(tester.takeException(), isNull);
 
+        expect(find.byKey(const Key('alert-mute')), findsNothing);
+        expect(find.byIcon(Icons.volume_off_outlined), findsNothing);
+        expect(find.byTooltip('Mute'), findsNothing);
+        expect(find.byTooltip('Silenciar'), findsNothing);
+
         final directory =
             Platform.environment['PELINES_ALERT_CAPTURE_DIRECTORY'];
         if (directory != null && directory.isNotEmpty) {
@@ -981,31 +986,29 @@ void main() {
     },
   );
 
-  testWidgets(
-    'B.1 Mute then resolution waits in background and revalidates on resume',
-    (tester) async {
-      final h = await _pump(tester);
-      h.repo.orders['A'] = _detail('A');
-      await h.emit(tester);
-      await tester.tap(find.byKey(const Key('alert-mute')));
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      h.repo.orders['A'] = _detail('A', status: OrderStatus.confirmed);
-      await h.emit(tester);
-      await tester.pump(const Duration(seconds: 5));
-      expect(h.unseen, ['A']);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('new-order-bottom-sheet')), findsNothing);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      expect(h.unseen, isEmpty);
-      expect(h.sound.soundCounts, [3]);
-    },
-  );
+  testWidgets('B.1 Resolution waits in background and revalidates on resume', (
+    tester,
+  ) async {
+    final h = await _pump(tester);
+    h.repo.orders['A'] = _detail('A');
+    await h.emit(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    h.repo.orders['A'] = _detail('A', status: OrderStatus.confirmed);
+    await h.emit(tester);
+    await tester.pump(const Duration(seconds: 5));
+    expect(h.unseen, ['A']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('new-order-bottom-sheet')), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(h.unseen, isEmpty);
+    expect(h.sound.soundCounts, [3]);
+  });
 
   testWidgets(
     'B.1 resolution advances A B C with existing pause; no late A completion',
@@ -1172,7 +1175,6 @@ void main() {
           for (final key in [
             'alert-accept',
             'cancel-order-action',
-            'alert-mute',
             'alert-defer',
           ]) {
             final action = find.byKey(Key(key));
@@ -1219,7 +1221,6 @@ void main() {
       for (final key in [
         'alert-accept',
         'cancel-order-action',
-        'alert-mute',
         'alert-defer',
       ]) {
         await tester.ensureVisible(find.byKey(Key(key)));
@@ -1231,59 +1232,54 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets(
-    '10.4 Mute keeps fullscreen and unseen with zero PATCH, even on audio failure',
-    (tester) async {
-      final h = await _pump(tester);
-      h.sound.fail = true;
-      h.repo.orders['A'] = _detail('A');
-      await h.emit(tester);
-      expect(h.sound.plays, 1);
-      final stops = h.sound.stops;
-      await tester.tap(find.byKey(const Key('alert-mute')));
-      expect(h.sound.stops, greaterThan(stops));
-      await tester.pump(const Duration(seconds: 10));
-      expect(h.sound.plays, 1);
-      expect(h.repo.patches, 0);
-      expect(h.unseen, ['A']);
-      expect(find.byKey(const Key('new-order-bottom-sheet')), findsOneWidget);
-    },
-  );
+  testWidgets('closing a failed manual cue lets the next manual order repeat', (
+    tester,
+  ) async {
+    final h = await _pump(tester);
+    h.sound.fail = true;
+    h.repo.orders['A'] = _detail('A');
+    await h.emit(tester);
+    expect(h.sound.plays, 1);
+    h.repo.orders['B'] = _detail('B');
+    await h.emit(tester);
+    h.sound.fail = false;
+    await tester.tap(find.byKey(const Key('alert-defer')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(h.unseen, ['B']);
+    expect(h.sound.soundCounts, [3, 3]);
+    await tester.pump(const Duration(seconds: 4));
+    expect(h.sound.soundCounts, [3, 3, 3]);
+    expect(h.repo.patches, 0);
+  });
 
-  testWidgets(
-    '10.4 Accept stops before delayed mutation; Mute remains enabled',
-    (tester) async {
-      final h = await _pump(tester);
-      (h.container.read(authControllerProvider.notifier) as _Auth).signedIn();
-      await h.emit(tester);
-      h.repo.orders['A'] = _detail('A');
-      await h.emit(tester);
-      h.repo.holdPatch = Completer<void>();
-      final stops = h.sound.stops;
-      await tester.tap(find.byKey(const Key('alert-accept')));
-      expect(h.sound.stops, greaterThan(stops));
-      await tester.pump();
-      expect(
-        tester
-            .widget<IconButton>(find.byKey(const Key('alert-mute')))
-            .onPressed,
-        isNotNull,
-      );
-      await tester.tap(find.byKey(const Key('alert-mute')));
-      await tester.pump(const Duration(seconds: 6));
-      expect(h.sound.plays, 1);
-      expect(h.unseen, ['A']);
-      h.repo.holdPatch!.complete();
-      await tester.pumpAndSettle();
-      expect(h.repo.patches, 1);
-      expect(h.unseen, isEmpty);
-      await tester.pump(Duration.zero);
-      expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
-      await h.emit(tester);
-      await tester.pump(const Duration(seconds: 9));
-      expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
-    },
-  );
+  testWidgets('10.4 Accept stops before mutation and plays the ringtone once', (
+    tester,
+  ) async {
+    final h = await _pump(tester);
+    (h.container.read(authControllerProvider.notifier) as _Auth).signedIn();
+    await h.emit(tester);
+    h.repo.orders['A'] = _detail('A');
+    await h.emit(tester);
+    h.repo.holdPatch = Completer<void>();
+    final stops = h.sound.stops;
+    await tester.tap(find.byKey(const Key('alert-accept')));
+    expect(h.sound.stops, greaterThan(stops));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(h.sound.plays, 1);
+    expect(h.unseen, ['A']);
+    h.repo.holdPatch!.complete();
+    await tester.pumpAndSettle();
+    expect(h.repo.patches, 1);
+    expect(h.unseen, isEmpty);
+    await tester.pump(Duration.zero);
+    expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
+    await h.emit(tester);
+    await tester.pump(const Duration(seconds: 9));
+    expect(h.sound.acceptedModes.where((mode) => mode), hasLength(1));
+  });
 
   testWidgets('10.4 Cancel stops at confirmation, Keep resumes after pause', (
     tester,
